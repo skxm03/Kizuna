@@ -7,3 +7,4 @@ type PolicyEvaluator interface {
 	CanHost(ctx context.Context, userID, meetingID string) (bool, error)
 	CanJoin(ctx context.Context, userID, meetingID string) (bool, error)
 }
+

@@ -86,3 +86,4 @@ func TestHealthHandler_Ready_Failure(t *testing.T) {
 		t.Errorf("expected status 'not ready', got %v", res["status"])
 	}
 }
+

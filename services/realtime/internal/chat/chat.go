@@ -10,3 +10,4 @@ import (
 type Service interface {
 	SendMessage(ctx context.Context, msg *domain.ChatMessage) error
 }
+

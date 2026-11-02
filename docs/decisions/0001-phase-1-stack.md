@@ -11,3 +11,4 @@ Kizuna requires a solid, maintainable, production-ready foundation for meeting i
 2. **Backend**: Independent Go microservices (`api`, `meeting`, `realtime`) each maintaining their own `go.mod` and domain encapsulation.
 3. **Database**: PostgreSQL with `pgx` and `goose` migrations. Redis for real-time pub/sub and ephemeral presence.
 4. **Media Infrastructure**: LiveKit Cloud handles SFU media transport.
+

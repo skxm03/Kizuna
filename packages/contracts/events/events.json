@@ -16,3 +16,4 @@
   },
   "required": ["id", "type", "room_id", "timestamp"]
 }
+

@@ -20,3 +20,4 @@ type SessionService interface {
 type InvitationService interface {
 	SendInvitation(ctx context.Context, inv *domain.Invitation) error
 }
+

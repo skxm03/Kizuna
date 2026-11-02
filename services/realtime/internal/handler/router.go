@@ -48,3 +48,4 @@ func NewRouter(logger *slog.Logger, pinger pubsub.Pinger) http.Handler {
 		)
 	})
 }
+

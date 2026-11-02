@@ -26,3 +26,4 @@ EXPOSE 8082
 USER 10001:10001
 
 ENTRYPOINT ["/app/realtime"]
+

@@ -152,3 +152,4 @@ jobs:
 
       - name: Verify binary build
         run: CGO_ENABLED=0 go build -v ./cmd/realtime
+

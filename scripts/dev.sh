@@ -12,3 +12,4 @@ echo "Go version: $(go version)"
 echo "Node version: $(node -v)"
 echo "npm version: $(npm -v)"
 echo "All baseline prerequisites met."
+

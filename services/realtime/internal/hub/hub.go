@@ -10,3 +10,4 @@ import (
 type Hub interface {
 	Broadcast(ctx context.Context, roomID string, event *domain.Event) error
 }
+

@@ -12,3 +12,4 @@ type MeetingService interface {
 	GetMeeting(ctx context.Context, id string) (*domain.Meeting, error)
 	JoinMeeting(ctx context.Context, meetingID, userID string) (string, error)
 }
+

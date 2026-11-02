@@ -337,3 +337,4 @@ make clean
 | `make lint` | Validates frontend and backend code style and correctness |
 | `make build` | Compiles frontend and all Go backend binaries |
 | `make clean` | Removes compiled binaries and build caches |
+

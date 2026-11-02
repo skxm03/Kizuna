@@ -28,3 +28,4 @@ CREATE TABLE IF NOT EXISTS participants (
 DROP TABLE IF EXISTS participants;
 DROP TABLE IF EXISTS meetings;
 -- +goose StatementEnd
+

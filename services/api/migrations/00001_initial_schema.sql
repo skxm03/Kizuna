@@ -33,3 +33,4 @@ DROP TABLE IF EXISTS invitations;
 DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS users;
 -- +goose StatementEnd
+

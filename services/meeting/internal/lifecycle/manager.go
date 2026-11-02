@@ -11,3 +11,4 @@ type Manager interface {
 	StartMeeting(ctx context.Context, meetingID string) (*domain.Meeting, error)
 	EndMeeting(ctx context.Context, meetingID string) (*domain.Meeting, error)
 }
+

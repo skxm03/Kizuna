@@ -63,3 +63,4 @@ build: ## Build frontend assets and backend service binaries
 
 clean: ## Clean built binaries and temporary artifacts
 	rm -rf services/api/bin services/meeting/bin services/realtime/bin apps/web/dist
+

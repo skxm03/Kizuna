@@ -12,3 +12,4 @@ type RoomManager interface {
 	CreateRoom(ctx context.Context, roomName string) error
 	DeleteRoom(ctx context.Context, roomName string) error
 }
+

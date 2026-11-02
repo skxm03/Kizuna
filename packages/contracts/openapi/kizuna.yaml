@@ -30,3 +30,4 @@ paths:
           description: Service is healthy and ready to accept traffic
         '503':
           description: Service dependencies are unavailable
+

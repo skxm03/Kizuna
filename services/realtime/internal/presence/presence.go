@@ -8,3 +8,4 @@ type Tracker interface {
 	SetOffline(ctx context.Context, roomID, userID string) error
 	GetParticipants(ctx context.Context, roomID string) ([]string, error)
 }
+

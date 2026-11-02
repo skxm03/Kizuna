@@ -19,3 +19,4 @@ tidy:
 
 clean:
 	rm -rf bin/
+

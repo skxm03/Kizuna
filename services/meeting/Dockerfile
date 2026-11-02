@@ -26,3 +26,4 @@ EXPOSE 8081
 USER 10001:10001
 
 ENTRYPOINT ["/app/meeting"]
+

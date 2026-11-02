@@ -18,3 +18,4 @@ message GetMeetingResponse {
   string room_name = 3;
   string status = 4;
 }
+

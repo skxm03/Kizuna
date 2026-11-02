@@ -105,3 +105,4 @@ Kizuna is built around modular, independently deployable backend microservices, 
 - During Phase 1, each service remains independently runnable and testable.
 - Internal packages within each service are private to that service's Go module and are never imported by another service.
 - High-level interface contracts (OpenAPI specifications, Protobuf definitions, JSON schema definitions) reside centrally under `packages/contracts/`.
+

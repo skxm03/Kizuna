@@ -54,3 +54,4 @@ volumes:
     name: kizuna_postgres_data
   redis_data:
     name: kizuna_redis_data
+

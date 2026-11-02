@@ -22,3 +22,4 @@ func NewRouter(logger *slog.Logger, pinger repository.Pinger) http.Handler {
 
 	return handler
 }
+

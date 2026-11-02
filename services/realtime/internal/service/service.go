@@ -10,3 +10,4 @@ import (
 type RealtimeService interface {
 	PublishEvent(ctx context.Context, roomID string, evt *domain.Event) error
 }
+

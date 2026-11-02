@@ -16,3 +16,4 @@ export function AppProviders({ children }) {
 
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
+
