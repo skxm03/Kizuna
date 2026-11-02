@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'kizuna-api'
+    static_configs:
+      - targets: ['host.docker.internal:8080']
+
+  - job_name: 'kizuna-meeting'
+    static_configs:
+      - targets: ['host.docker.internal:8081']
+
+  - job_name: 'kizuna-realtime'
+    static_configs:
+      - targets: ['host.docker.internal:8082']

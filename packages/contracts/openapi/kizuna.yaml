@@ -1,0 +1,32 @@
+openapi: 3.1.0
+info:
+  title: Kizuna API Contracts
+  version: 0.1.0
+  description: Foundation OpenAPI specification for Kizuna Phase 1 meeting platform services.
+paths:
+  /health:
+    get:
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Process is running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  service:
+                    type: string
+                  uptime_seconds:
+                    type: integer
+  /ready:
+    get:
+      summary: Readiness probe
+      responses:
+        '200':
+          description: Service is healthy and ready to accept traffic
+        '503':
+          description: Service dependencies are unavailable

@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend:
+    name: Frontend (apps/web)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Verify production build
+        run: npm run build
+
+      - name: Verify no TypeScript files exist
+        run: |
+          TS_FILES=$(find . -not -path "*/node_modules/*" \( -name "*.ts" -o -name "*.tsx" -o -name "tsconfig*.json" \))
+          if [ -n "$TS_FILES" ]; then
+            echo "Error: TypeScript files detected:"
+            echo "$TS_FILES"
+            exit 1
+          fi
+
+  backend-api:
+    name: Backend API Service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/api
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: services/api/go.sum
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check code formatting
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files detected:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit and integration tests
+        run: go test -v -race ./...
+
+      - name: Verify binary build
+        run: CGO_ENABLED=0 go build -v ./cmd/api
+
+  backend-meeting:
+    name: Backend Meeting Service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/meeting
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: services/meeting/go.sum
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check code formatting
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files detected:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit and integration tests
+        run: go test -v -race ./...
+
+      - name: Verify binary build
+        run: CGO_ENABLED=0 go build -v ./cmd/meeting
+
+  backend-realtime:
+    name: Backend Realtime Service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/realtime
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: services/realtime/go.sum
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check code formatting
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files detected:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit and integration tests
+        run: go test -v -race ./...
+
+      - name: Verify binary build
+        run: CGO_ENABLED=0 go build -v ./cmd/realtime

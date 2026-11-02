@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MeetingSchema",
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "description": { "type": "string" },
+    "host_id": { "type": "string", "format": "uuid" },
+    "room_name": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["scheduled", "active", "ended"]
+    }
+  },
+  "required": ["id", "title", "host_id", "room_name", "status"]
+}
