@@ -3,7 +3,7 @@ package auth_test
 import (
 	"testing"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
+	"kizuna/api/internal/auth"
 )
 
 func TestGenerateRandomToken(t *testing.T) {
@@ -44,4 +44,3 @@ func TestHashToken(t *testing.T) {
 		t.Fatal("expected different hashes for different tokens")
 	}
 }
-

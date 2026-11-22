@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
-	"github.com/skxm03/kizuna/services/api/internal/domain"
-	"github.com/skxm03/kizuna/services/api/internal/middleware"
+	"kizuna/api/internal/auth"
+	"kizuna/api/internal/domain"
+	"kizuna/api/internal/middleware"
 )
 
 // UserStore defines user lookup and upsert boundaries for the auth handler.
@@ -289,4 +289,3 @@ func (h *AuthHandler) clearCookie(w http.ResponseWriter, name, path string) {
 		Expires:  time.Unix(0, 0),
 	})
 }
-

@@ -1,4 +1,4 @@
-module github.com/skxm03/kizuna/services/realtime
+module kizuna/realtime
 
 go 1.26.0
 

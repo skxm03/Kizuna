@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/skxm03/kizuna/services/meeting/internal/config"
-	handler "github.com/skxm03/kizuna/services/meeting/internal/handler/http"
-	"github.com/skxm03/kizuna/services/meeting/internal/repository"
+	"kizuna/meeting/internal/config"
+	handler "kizuna/meeting/internal/handler/http"
+	"kizuna/meeting/internal/repository"
 )
 
 func main() {
@@ -88,4 +88,3 @@ func main() {
 		logger.Info("meeting service stopped gracefully")
 	}
 }
-

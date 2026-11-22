@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
-	"github.com/skxm03/kizuna/services/api/internal/middleware"
+	"kizuna/api/internal/auth"
+	"kizuna/api/internal/middleware"
 )
 
 func TestCSRFProtectionMiddleware(t *testing.T) {
@@ -89,4 +89,3 @@ func TestRequireAuthMiddleware(t *testing.T) {
 		t.Fatalf("expected extracted user 'usr_user456', got '%s'", extractedUserID)
 	}
 }
-

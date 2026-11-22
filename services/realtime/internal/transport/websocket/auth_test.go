@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/skxm03/kizuna/services/realtime/internal/transport/websocket"
+	"kizuna/realtime/internal/transport/websocket"
 )
 
 func makeTestToken(userID string, secret []byte, ttl time.Duration) string {
@@ -72,4 +72,3 @@ func TestAuthenticateHandshake_ExpiredToken(t *testing.T) {
 		t.Fatal("expected error on expired token, got nil")
 	}
 }
-

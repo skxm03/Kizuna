@@ -6,4 +6,3 @@ import "context"
 type Sender interface {
 	SendMeetingInvite(ctx context.Context, toEmail, meetingTitle, inviteLink string) error
 }
-

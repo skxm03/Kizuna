@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	handler "github.com/skxm03/kizuna/services/api/internal/handler/http"
+	handler "kizuna/api/internal/handler/http"
 )
 
 func TestAPIRouter_HealthAndReady(t *testing.T) {

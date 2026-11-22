@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	"github.com/skxm03/kizuna/services/api/internal/domain"
+	"kizuna/api/internal/domain"
 )
 
 // InvitationService defines boundaries for invitation operations.

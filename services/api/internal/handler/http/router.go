@@ -4,8 +4,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/skxm03/kizuna/services/api/internal/middleware"
-	"github.com/skxm03/kizuna/services/api/internal/repository"
+	"kizuna/api/internal/middleware"
+	"kizuna/api/internal/repository"
 )
 
 // NewRouter registers application routes on standard http.ServeMux.

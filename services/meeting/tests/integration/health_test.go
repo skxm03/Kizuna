@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	handler "github.com/skxm03/kizuna/services/meeting/internal/handler/http"
+	handler "kizuna/meeting/internal/handler/http"
 )
 
 func TestMeetingRouter_HealthAndReady(t *testing.T) {
@@ -55,4 +55,3 @@ func TestMeetingRouter_HealthAndReady(t *testing.T) {
 		}
 	})
 }
-

@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/skxm03/kizuna/services/realtime/internal/handler"
+	"kizuna/realtime/internal/handler"
 )
 
 type mockPinger struct {

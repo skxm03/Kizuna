@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
+	"kizuna/api/internal/auth"
 )
 
 type contextKey string
@@ -92,4 +92,3 @@ func UserIDFromContext(ctx context.Context) string {
 	}
 	return ""
 }
-

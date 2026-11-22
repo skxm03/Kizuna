@@ -6,8 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/skxm03/kizuna/services/api/internal/auth"
-	"github.com/skxm03/kizuna/services/api/internal/domain"
+	"kizuna/api/internal/auth"
+	"kizuna/api/internal/domain"
 )
 
 // PostgresAuthRepository implements auth.SessionStore and User storage operations with pgxpool.

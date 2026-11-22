@@ -1,4 +1,4 @@
-module github.com/skxm03/kizuna/services/api
+module kizuna/api
 
 go 1.25.0
 

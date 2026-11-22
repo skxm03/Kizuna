@@ -3,7 +3,7 @@ package config_test
 import (
 	"testing"
 
-	"github.com/skxm03/kizuna/services/api/internal/config"
+	"kizuna/api/internal/config"
 )
 
 func TestConfig_ValidateProduction(t *testing.T) {
@@ -26,4 +26,3 @@ func TestConfig_ValidateProduction(t *testing.T) {
 		t.Fatalf("expected valid config to pass, got: %v", err)
 	}
 }
-

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/skxm03/kizuna/services/meeting/internal/repository"
+	"kizuna/meeting/internal/repository"
 )
 
 // HealthHandler handles liveness and readiness probe requests.
@@ -92,4 +92,3 @@ func respondJSON(w http.ResponseWriter, status int, data any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
 }
-

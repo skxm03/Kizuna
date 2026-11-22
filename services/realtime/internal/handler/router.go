@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/skxm03/kizuna/services/realtime/internal/pubsub"
+	"kizuna/realtime/internal/pubsub"
 )
 
 type responseWriterInterceptor struct {
@@ -48,4 +48,3 @@ func NewRouter(logger *slog.Logger, pinger pubsub.Pinger) http.Handler {
 		)
 	})
 }
-

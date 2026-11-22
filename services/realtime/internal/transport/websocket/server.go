@@ -15,4 +15,3 @@ type Session interface {
 	Send(ctx context.Context, data []byte) error
 	Close() error
 }
-

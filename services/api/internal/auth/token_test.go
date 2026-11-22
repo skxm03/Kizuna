@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
+	"kizuna/api/internal/auth"
 )
 
 func TestTokenSigner_MintAndVerify(t *testing.T) {
@@ -72,4 +72,3 @@ func TestTokenSigner_WrongSecretFails(t *testing.T) {
 		t.Fatal("expected error verifying with wrong secret, got nil")
 	}
 }
-

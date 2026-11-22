@@ -4,8 +4,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/skxm03/kizuna/services/meeting/internal/middleware"
-	"github.com/skxm03/kizuna/services/meeting/internal/repository"
+	"kizuna/meeting/internal/middleware"
+	"kizuna/meeting/internal/repository"
 )
 
 // NewRouter registers meeting application routes on standard http.ServeMux.
@@ -22,4 +22,3 @@ func NewRouter(logger *slog.Logger, pinger repository.Pinger) http.Handler {
 
 	return handler
 }
-

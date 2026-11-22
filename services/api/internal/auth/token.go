@@ -104,4 +104,3 @@ func (s *TokenSigner) computeSignature(message string) string {
 	mac.Write([]byte(message))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
-

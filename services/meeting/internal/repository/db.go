@@ -52,4 +52,3 @@ func (db *DB) Close() {
 		db.Pool.Close()
 	}
 }
-

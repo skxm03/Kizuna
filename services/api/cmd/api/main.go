@@ -10,10 +10,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
-	"github.com/skxm03/kizuna/services/api/internal/config"
-	handler "github.com/skxm03/kizuna/services/api/internal/handler/http"
-	"github.com/skxm03/kizuna/services/api/internal/repository"
+	"kizuna/api/internal/auth"
+	"kizuna/api/internal/config"
+	handler "kizuna/api/internal/handler/http"
+	"kizuna/api/internal/repository"
 )
 
 func main() {
@@ -108,4 +108,3 @@ func main() {
 		logger.Info("api service stopped gracefully")
 	}
 }
-

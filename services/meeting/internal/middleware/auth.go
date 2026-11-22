@@ -95,4 +95,3 @@ func verifyToken(tokenString string, jwtSecret []byte) (string, error) {
 
 	return claims.UserID, nil
 }
-

@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/skxm03/kizuna/services/realtime/internal/config"
-	"github.com/skxm03/kizuna/services/realtime/internal/handler"
-	"github.com/skxm03/kizuna/services/realtime/internal/pubsub"
+	"kizuna/realtime/internal/config"
+	"kizuna/realtime/internal/handler"
+	"kizuna/realtime/internal/pubsub"
 )
 
 func main() {
@@ -85,4 +85,3 @@ func main() {
 		logger.Info("realtime service stopped gracefully")
 	}
 }
-

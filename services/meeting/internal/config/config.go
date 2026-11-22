@@ -9,33 +9,33 @@ import (
 
 // Config represents the Meeting service runtime configuration.
 type Config struct {
-	Env             string
-	Port            string
-	PostgresHost    string
-	PostgresPort    string
-	PostgresUser    string
-	PostgresPass    string
-	PostgresDB      string
-	PostgresSSL     string
-	LiveKitURL      string
-	LiveKitAPIKey   string
-	LiveKitSecret   string
+	Env           string
+	Port          string
+	PostgresHost  string
+	PostgresPort  string
+	PostgresUser  string
+	PostgresPass  string
+	PostgresDB    string
+	PostgresSSL   string
+	LiveKitURL    string
+	LiveKitAPIKey string
+	LiveKitSecret string
 }
 
 // Load reads meeting service configuration from environment variables.
 func Load() (*Config, error) {
 	cfg := &Config{
-		Env:             getEnv("APP_ENV", "development"),
-		Port:            getEnv("MEETING_PORT", "8081"),
-		PostgresHost:    getEnv("POSTGRES_HOST", "localhost"),
-		PostgresPort:    getEnv("POSTGRES_PORT", "5432"),
-		PostgresUser:    getEnv("POSTGRES_USER", "kizuna"),
-		PostgresPass:    getEnv("POSTGRES_PASSWORD", "change_me"),
-		PostgresDB:      getEnv("POSTGRES_DB", "kizuna"),
-		PostgresSSL:     getEnv("POSTGRES_SSLMODE", "disable"),
-		LiveKitURL:      getEnv("LIVEKIT_URL", ""),
-		LiveKitAPIKey:   getEnv("LIVEKIT_API_KEY", ""),
-		LiveKitSecret:   getEnv("LIVEKIT_API_SECRET", ""),
+		Env:           getEnv("APP_ENV", "development"),
+		Port:          getEnv("MEETING_PORT", "8081"),
+		PostgresHost:  getEnv("POSTGRES_HOST", "localhost"),
+		PostgresPort:  getEnv("POSTGRES_PORT", "5432"),
+		PostgresUser:  getEnv("POSTGRES_USER", "kizuna"),
+		PostgresPass:  getEnv("POSTGRES_PASSWORD", "change_me"),
+		PostgresDB:    getEnv("POSTGRES_DB", "kizuna"),
+		PostgresSSL:   getEnv("POSTGRES_SSLMODE", "disable"),
+		LiveKitURL:    getEnv("LIVEKIT_URL", ""),
+		LiveKitAPIKey: getEnv("LIVEKIT_API_KEY", ""),
+		LiveKitSecret: getEnv("LIVEKIT_API_SECRET", ""),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -80,4 +80,3 @@ func getEnv(key, defaultVal string) string {
 	}
 	return defaultVal
 }
-

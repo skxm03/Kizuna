@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package kizuna.meeting.v1;
 
-option go_package = "github.com/skxm03/kizuna/packages/contracts/proto/meeting/v1;meetingv1";
+option go_package = "kizuna/contracts/proto/meeting/v1;meetingv1";
 
 service MeetingService {
   rpc GetMeeting (GetMeetingRequest) returns (GetMeetingResponse);

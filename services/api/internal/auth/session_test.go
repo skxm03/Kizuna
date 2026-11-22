@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
-	"github.com/skxm03/kizuna/services/api/internal/domain"
+	"kizuna/api/internal/auth"
+	"kizuna/api/internal/domain"
 )
 
 // memSessionStore is an in-memory thread-safe fake satisfying auth.SessionStore
@@ -175,4 +175,3 @@ func TestSessionManager_RevokeSession(t *testing.T) {
 		t.Fatalf("expected ErrSessionRevoked after revocation, got: %v", err)
 	}
 }
-

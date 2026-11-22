@@ -23,4 +23,3 @@ func HashToken(rawToken string) string {
 	h := sha256.Sum256([]byte(rawToken))
 	return hex.EncodeToString(h[:])
 }
-

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
-	"github.com/skxm03/kizuna/services/api/internal/domain"
-	apphttp "github.com/skxm03/kizuna/services/api/internal/handler/http"
+	"kizuna/api/internal/auth"
+	"kizuna/api/internal/domain"
+	apphttp "kizuna/api/internal/handler/http"
 )
 
 type fakeAuthRepo struct {
@@ -146,4 +146,3 @@ func TestAuthHandler_Logout(t *testing.T) {
 		}
 	}
 }
-

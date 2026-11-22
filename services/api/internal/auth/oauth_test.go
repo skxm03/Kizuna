@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/skxm03/kizuna/services/api/internal/auth"
+	"kizuna/api/internal/auth"
 )
 
 type roundTripFunc func(req *http.Request) (*http.Response, error)

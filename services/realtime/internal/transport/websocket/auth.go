@@ -67,4 +67,3 @@ func AuthenticateHandshake(r *http.Request, jwtSecret []byte) (string, error) {
 
 	return claims.UserID, nil
 }
-

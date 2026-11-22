@@ -27,11 +27,10 @@ type Meeting struct {
 
 // Participant represents a member in a meeting session.
 type Participant struct {
-	ID        string    `json:"id"`
-	MeetingID string    `json:"meeting_id"`
-	UserID    string    `json:"user_id"`
-	Role      string    `json:"role"` // host, attendee
-	JoinedAt  time.Time `json:"joined_at"`
-	LeftAt    *time.Time`json:"left_at,omitempty"`
+	ID        string     `json:"id"`
+	MeetingID string     `json:"meeting_id"`
+	UserID    string     `json:"user_id"`
+	Role      string     `json:"role"` // host, attendee
+	JoinedAt  time.Time  `json:"joined_at"`
+	LeftAt    *time.Time `json:"left_at,omitempty"`
 }
-

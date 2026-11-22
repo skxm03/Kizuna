@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	handler "github.com/skxm03/kizuna/services/api/internal/handler/http"
+	handler "kizuna/api/internal/handler/http"
 )
 
 type mockPinger struct {
@@ -86,4 +86,3 @@ func TestHealthHandler_Ready_Failure(t *testing.T) {
 		t.Errorf("expected status 'not ready', got %v", res["status"])
 	}
 }
-

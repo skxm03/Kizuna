@@ -1,4 +1,4 @@
-module github.com/skxm03/kizuna/services/meeting
+module kizuna/meeting
 
 go 1.25.0
 

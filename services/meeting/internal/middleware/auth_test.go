@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/skxm03/kizuna/services/meeting/internal/middleware"
+	"kizuna/meeting/internal/middleware"
 )
 
 func makeToken(userID string, secret []byte, ttl time.Duration) string {
@@ -62,4 +62,3 @@ func TestRequireAuthMiddleware(t *testing.T) {
 		t.Fatalf("expected 'usr_meeting_host', got '%s'", extractedUserID)
 	}
 }
-
