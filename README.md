@@ -220,6 +220,14 @@ REALTIME_PORT=8082
 LIVEKIT_URL=
 LIVEKIT_API_KEY=
 LIVEKIT_API_SECRET=
+
+# Authentication & Google OAuth
+JWT_SECRET=dev-insecure-jwt-secret-replace-in-production-32-bytes
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_REDIRECT_URI=http://localhost:8080/api/v1/auth/google/callback
+ALLOWED_ORIGIN=http://localhost:5173
+FRONTEND_URL=http://localhost:5173
 ```
 
 ---

@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Kizuna API Contracts
   version: 0.1.0
-  description: Foundation OpenAPI specification for Kizuna Phase 1 meeting platform services.
+  description: OpenAPI specification for Kizuna meeting platform services.
 paths:
   /health:
     get:
@@ -31,3 +31,123 @@ paths:
         '503':
           description: Service dependencies are unavailable
 
+  /api/v1/auth/google/login:
+    get:
+      summary: Initiate Google OAuth PKCE flow
+      description: Sets temporary state and PKCE verifier cookies, then redirects to Google authorization screen.
+      responses:
+        '307':
+          description: Redirect to Google authorization server
+
+  /api/v1/auth/google/callback:
+    get:
+      summary: Complete Google OAuth PKCE flow
+      description: Validates state and verifier, fetches Google userinfo, provisions user, creates session, and sets authentication cookies.
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '307':
+          description: Redirect to frontend application root
+        '400':
+          description: Missing code or invalid state
+        '401':
+          description: Code exchange failed
+        '403':
+          description: Unverified Google email
+
+  /api/v1/auth/refresh:
+    post:
+      summary: Rotate refresh token
+      description: Validates presenting refresh token cookie, rotates session credentials, and updates cookies.
+      headers:
+        X-Kizuna-Client:
+          schema:
+            type: string
+          required: false
+      responses:
+        '200':
+          description: Session refreshed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+        '401':
+          description: Invalid, expired, or reused refresh token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke session
+      description: Marks session revoked in database and clears authentication cookies.
+      responses:
+        '204':
+          description: Session revoked and cookies cleared
+
+  /api/v1/auth/me:
+    get:
+      summary: Current user profile
+      description: Returns profile of the user identified by access token cookie or bearer header.
+      responses:
+        '200':
+          description: User profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: '#/components/schemas/User'
+        '401':
+          description: Missing or expired access token
+
+components:
+  schemas:
+    User:
+      type: object
+      required:
+        - id
+        - email
+        - name
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        avatar_url:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string

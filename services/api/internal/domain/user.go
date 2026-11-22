@@ -16,11 +16,17 @@ type User struct {
 
 // Session represents an authenticated user session.
 type Session struct {
-	ID        string    `json:"id"`
-	UserID    string    `json:"user_id"`
-	Token     string    `json:"-"`
-	ExpiresAt time.Time `json:"expires_at"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                string     `json:"id"`
+	UserID            string     `json:"user_id"`
+	TokenHash         string     `json:"-"`
+	PreviousTokenHash *string    `json:"-"`
+	RotatedAt         *time.Time `json:"rotated_at,omitempty"`
+	RevokedAt         *time.Time `json:"revoked_at,omitempty"`
+	UserAgent         string     `json:"user_agent,omitempty"`
+	IPAddress         string     `json:"ip_address,omitempty"`
+	RotationCounter   int        `json:"rotation_counter"`
+	ExpiresAt         time.Time  `json:"expires_at"`
+	CreatedAt         time.Time  `json:"created_at"`
 }
 
 // Invitation represents a meeting invitation email dispatch.

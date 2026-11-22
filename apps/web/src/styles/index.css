@@ -1,2 +1,146 @@
 @import "tailwindcss";
 
+@theme {
+  --font-display: "Bodoni Moda", "Shippori Mincho B1", serif;
+  --font-jp: "Shippori Mincho B1", "Hiragino Mincho ProN", serif;
+  --font-ui: "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", sans-serif;
+
+  --color-red: #E80C0C;
+  --color-red-hover: #D9161C;
+  --color-red-active: #B80D16;
+  --color-on-red: #FFFFFF;
+
+  --text-disp: clamp(88px, 17vw, 280px);
+  --text-h1: clamp(40px, 5vw, 80px);
+  --text-h2: clamp(32px, 3.4vw, 52px);
+  --text-kanji: clamp(72px, 11vw, 160px);
+
+  --spacing-m: clamp(16px, 3vw, 40px);
+  --ease-kizuna: cubic-bezier(0.2, 0.7, 0.1, 1);
+}
+
+:root {
+  --m: clamp(16px, 3vw, 40px);
+  --disp: clamp(88px, 17vw, 280px);
+  --ease: cubic-bezier(0.2, 0.7, 0.1, 1);
+
+  /* Vivid Japanese scarlet brand color */
+  --red: #E80C0C;
+  --red-hover: #D9161C;
+  --red-active: #B80D16;
+  --on-red: #FFFFFF;
+}
+
+[data-theme="light"] {
+  --bg: #F3EEE4;
+  --s1: #EAE3D6;
+  --s2: #E0D8C8;
+  --ink: #1A1715;
+  --ink2: #5C554C;
+  --rule: #CFC6B5;
+  --rule-strong: #8A8276;
+  --red-text: #C10909;
+  --field: #E80C0C;
+  --on-field: #F3EEE4;
+  --on-field-small: #FFFFFF;
+  --mark: #F3EEE4;
+  --focus: #1A1715;
+  --ok: #3D6B49;
+  --warn: #8A5C0C;
+  --err: #9E1030;
+  --info: #2E5C7A;
+}
+
+[data-theme="dark"] {
+  --bg: #11100F;
+  --s1: #1A1816;
+  --s2: #242120;
+  --ink: #EFE9DE;
+  --ink2: #A8A094;
+  --rule: #2C2825;
+  --rule-strong: #6E675D;
+  --red-text: #FF4545;
+  --field: #1A1816;
+  --on-field: #EFE9DE;
+  --on-field-small: #EFE9DE;
+  --mark: #E80C0C;
+  --focus: #EFE9DE;
+  --ok: #7FB28A;
+  --warn: #D9A441;
+  --err: #FF8FA0;
+  --info: #7FAFD0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--ink);
+  min-height: 100vh;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+/* Tracked small uppercase metadata labels */
+.lbl {
+  font-family: var(--font-ui);
+  font-weight: 500;
+  font-size: 11px;
+  line-height: 1.4;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+}
+
+/* Label anchored with a hairline rule extending to the container border */
+.lbl--rule {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.lbl--rule::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background-color: var(--rule);
+}
+
+/* Vertical Japanese text writing mode */
+.writing-vertical {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+/* The monumental display title */
+.auth-title {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(88px, 17vw, 280px);
+  line-height: 0.8;
+  letter-spacing: -0.04em;
+  margin-left: -0.04em;
+}
+
+/* Subtle link underline animation */
+.kizuna-link {
+  background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat;
+  text-decoration: none;
+  transition: background-size 0.25s var(--ease);
+}
+
+.kizuna-link:hover {
+  background-size: 100% 1px;
+}

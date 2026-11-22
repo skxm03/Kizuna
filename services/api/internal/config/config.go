@@ -9,27 +9,39 @@ import (
 
 // Config represents the API service runtime configuration.
 type Config struct {
-	Env          string
-	Port         string
-	PostgresHost string
-	PostgresPort string
-	PostgresUser string
-	PostgresPass string
-	PostgresDB   string
-	PostgresSSL  string
+	Env                string
+	Port               string
+	PostgresHost       string
+	PostgresPort       string
+	PostgresUser       string
+	PostgresPass       string
+	PostgresDB         string
+	PostgresSSL        string
+	JWTSecret          string
+	GoogleClientID     string
+	GoogleClientSecret string
+	GoogleRedirectURI  string
+	AllowedOrigin      string
+	FrontendURL        string
 }
 
 // Load reads configuration from environment variables with sensible defaults.
 func Load() (*Config, error) {
 	cfg := &Config{
-		Env:          getEnv("APP_ENV", "development"),
-		Port:         getEnv("API_PORT", "8080"),
-		PostgresHost: getEnv("POSTGRES_HOST", "localhost"),
-		PostgresPort: getEnv("POSTGRES_PORT", "5432"),
-		PostgresUser: getEnv("POSTGRES_USER", "kizuna"),
-		PostgresPass: getEnv("POSTGRES_PASSWORD", "change_me"),
-		PostgresDB:   getEnv("POSTGRES_DB", "kizuna"),
-		PostgresSSL:  getEnv("POSTGRES_SSLMODE", "disable"),
+		Env:                getEnv("APP_ENV", "development"),
+		Port:               getEnv("API_PORT", "8080"),
+		PostgresHost:       getEnv("POSTGRES_HOST", "localhost"),
+		PostgresPort:       getEnv("POSTGRES_PORT", "5432"),
+		PostgresUser:       getEnv("POSTGRES_USER", "kizuna"),
+		PostgresPass:       getEnv("POSTGRES_PASSWORD", "change_me"),
+		PostgresDB:         getEnv("POSTGRES_DB", "kizuna"),
+		PostgresSSL:        getEnv("POSTGRES_SSLMODE", "disable"),
+		JWTSecret:          getEnv("JWT_SECRET", "dev-insecure-jwt-secret-replace-in-production-32-bytes"),
+		GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
+		GoogleRedirectURI:  getEnv("GOOGLE_REDIRECT_URI", "http://localhost:8080/api/v1/auth/google/callback"),
+		AllowedOrigin:      getEnv("ALLOWED_ORIGIN", "http://localhost:5173"),
+		FrontendURL:        getEnv("FRONTEND_URL", "http://localhost:5173"),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -52,6 +64,18 @@ func (c *Config) Validate() error {
 
 	if c.PostgresDB == "" {
 		return fmt.Errorf("POSTGRES_DB must not be empty")
+	}
+
+	if c.Env == "production" {
+		if c.JWTSecret == "" || c.JWTSecret == "dev-insecure-jwt-secret-replace-in-production-32-bytes" {
+			return fmt.Errorf("JWT_SECRET must be set to a secure secret in production")
+		}
+		if c.GoogleClientID == "" {
+			return fmt.Errorf("GOOGLE_CLIENT_ID must be set in production")
+		}
+		if c.GoogleClientSecret == "" {
+			return fmt.Errorf("GOOGLE_CLIENT_SECRET must be set in production")
+		}
 	}
 
 	return nil

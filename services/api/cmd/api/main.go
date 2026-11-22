@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/skxm03/kizuna/services/api/internal/auth"
 	"github.com/skxm03/kizuna/services/api/internal/config"
 	handler "github.com/skxm03/kizuna/services/api/internal/handler/http"
 	"github.com/skxm03/kizuna/services/api/internal/repository"
@@ -45,8 +46,27 @@ func main() {
 		defer db.Close()
 	}
 
+	// Initialize Auth domain modules
+	authRepo := repository.NewPostgresAuthRepository(db)
+	tokenSigner := auth.NewTokenSigner([]byte(cfg.JWTSecret), 15*time.Minute)
+	sessionMgr := auth.NewSessionManager(authRepo, tokenSigner, 10*time.Second, 30*24*time.Hour)
+	googleClient := auth.NewGoogleClient(auth.GoogleConfig{
+		ClientID:     cfg.GoogleClientID,
+		ClientSecret: cfg.GoogleClientSecret,
+		RedirectURI:  cfg.GoogleRedirectURI,
+	})
+	authHandler := handler.NewAuthHandler(
+		sessionMgr,
+		googleClient,
+		authRepo,
+		tokenSigner,
+		cfg.FrontendURL,
+		cfg.AllowedOrigin,
+		cfg.Env == "production",
+	)
+
 	// Register routes on standard ServeMux
-	router := handler.NewRouter(logger, db)
+	router := handler.NewRouter(logger, db, authHandler)
 
 	server := &http.Server{
 		Addr:         ":" + cfg.Port,

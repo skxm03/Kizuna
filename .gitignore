@@ -59,4 +59,12 @@ lerna-debug.log*
 .turbo/
 .cache/
 .eslintcache
+.taste-skill/
+
+# Internal Reference & Working Notes
+docs/design/
+docs/research/
+
+# AI Agent Tooling & Skill Caches
+
 

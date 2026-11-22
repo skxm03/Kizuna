@@ -1,42 +1,50 @@
+import { ArrowRight } from 'lucide-react';
+
 /**
- * Reusable Button component.
- * @param {Object} props
- * @param {'primary' | 'secondary' | 'outline' | 'ghost'} [props.variant='primary']
- * @param {'sm' | 'md' | 'lg'} [props.size='md']
- * @param {React.ReactNode} props.children
- * @param {string} [props.className]
+ * Kizuna Editorial Button
+ * Sharp geometry (radius 0), Japanese scarlet primary, subtle arrow movement.
  */
 export function Button({
   variant = 'primary',
   size = 'md',
+  showArrow = false,
   children,
   className = '',
   ...props
 }) {
   const baseStyles =
-    'inline-flex items-center justify-center font-medium rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer';
+    'group inline-flex items-center justify-between gap-3 font-ui font-medium tracking-[0.02em] transition-all duration-200 cursor-pointer disabled:opacity-40 disabled:pointer-events-none rounded-none';
 
   const variants = {
-    primary: 'bg-blue-600 text-white hover:bg-blue-700 focus:ring-blue-500',
-    secondary: 'bg-slate-800 text-slate-100 hover:bg-slate-700 focus:ring-slate-500',
+    primary:
+      'bg-[var(--red)] text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] font-bold',
+    secondary:
+      'bg-[var(--s1)] text-[var(--ink)] border border-[var(--rule)] hover:bg-[var(--s2)] hover:border-[var(--rule-strong)]',
     outline:
-      'border border-slate-700 text-slate-200 hover:bg-slate-800 focus:ring-slate-500',
-    ghost: 'text-slate-300 hover:bg-slate-800/60 focus:ring-slate-500',
+      'border border-[var(--rule-strong)] text-[var(--ink)] bg-transparent hover:bg-[var(--s1)]',
+    ghost:
+      'text-[var(--ink)] hover:bg-[var(--s1)] bg-transparent',
+    link:
+      'bg-transparent p-0 text-[var(--ink)] kizuna-link font-normal inline-block',
   };
 
   const sizes = {
-    sm: 'text-xs px-2.5 py-1.5',
-    md: 'text-sm px-4 py-2',
-    lg: 'text-base px-5 py-2.5',
+    sm: 'text-xs px-3 py-1.5 min-h-[36px]',
+    md: 'text-sm px-5 py-2.5 min-h-[48px]',
+    lg: 'text-base px-6 py-3 min-h-[56px]',
   };
+
+  const isLink = variant === 'link';
 
   return (
     <button
-      className={`${baseStyles} ${variants[variant] || variants.primary} ${sizes[size] || sizes.md} ${className}`}
+      className={`${baseStyles} ${variants[variant] || variants.primary} ${isLink ? '' : sizes[size] || sizes.md} ${className}`}
       {...props}
     >
-      {children}
+      <span>{children}</span>
+      {showArrow && (
+        <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1.5" />
+      )}
     </button>
   );
 }
-
