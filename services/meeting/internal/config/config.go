@@ -20,6 +20,7 @@ type Config struct {
 	LiveKitURL    string
 	LiveKitAPIKey string
 	LiveKitSecret string
+	JWTSecret     string
 }
 
 // Load reads meeting service configuration from environment variables.
@@ -33,9 +34,10 @@ func Load() (*Config, error) {
 		PostgresPass:  getEnv("POSTGRES_PASSWORD", "change_me"),
 		PostgresDB:    getEnv("POSTGRES_DB", "kizuna"),
 		PostgresSSL:   getEnv("POSTGRES_SSLMODE", "disable"),
-		LiveKitURL:    getEnv("LIVEKIT_URL", ""),
-		LiveKitAPIKey: getEnv("LIVEKIT_API_KEY", ""),
-		LiveKitSecret: getEnv("LIVEKIT_API_SECRET", ""),
+		LiveKitURL:    getEnv("LIVEKIT_URL", "wss://livekit.kizuna.local"),
+		LiveKitAPIKey: getEnv("LIVEKIT_API_KEY", "devkey"),
+		LiveKitSecret: getEnv("LIVEKIT_API_SECRET", "secret123456789012345678901234567890"),
+		JWTSecret:     getEnv("JWT_SECRET", "dev-insecure-jwt-secret-replace-in-production-32-bytes"),
 	}
 
 	if err := cfg.Validate(); err != nil {

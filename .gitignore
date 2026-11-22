@@ -8,6 +8,8 @@ dist/
 build/
 out/
 bin/
+tmp/
+build-errors.log
 
 # Environment Variables
 .env

@@ -3,7 +3,11 @@
 BINARY_NAME=api
 
 run:
-	go run ./cmd/api
+	@if command -v air >/dev/null 2>&1; then \
+		air -c .air.toml; \
+	else \
+		go run ./cmd/api; \
+	fi
 
 build:
 	CGO_ENABLED=0 go build -o bin/$(BINARY_NAME) ./cmd/api
@@ -18,5 +22,4 @@ tidy:
 	go mod tidy
 
 clean:
-	rm -rf bin/
-
+	rm -rf bin/ tmp/

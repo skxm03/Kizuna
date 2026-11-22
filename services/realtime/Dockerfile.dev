@@ -1,0 +1,18 @@
+FROM golang:alpine
+
+WORKDIR /app
+
+RUN apk add --no-cache curl git ca-certificates tzdata
+
+# Install Air for hot reloading (using precompiled binary via official script or fallback)
+RUN curl -sSfL https://raw.githubusercontent.com/air-verse/air/master/install.sh | sh -s -- -b $(go env GOPATH)/bin || \
+    go install github.com/air-verse/air@v1.61.7
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+EXPOSE 8082
+
+CMD ["air", "-c", ".air.toml"]

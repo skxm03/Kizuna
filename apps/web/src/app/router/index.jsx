@@ -12,6 +12,10 @@ const router = createBrowserRouter([
     element: <LoginPage />,
   },
   {
+    path: '/meetings/:id',
+    element: <RoomPage />,
+  },
+  {
     element: <ProtectedRoute />,
     children: [
       {
@@ -23,10 +27,6 @@ const router = createBrowserRouter([
             element: <MeetingsPage />,
           },
         ],
-      },
-      {
-        path: '/meetings/:id',
-        element: <RoomPage />,
       },
     ],
   },

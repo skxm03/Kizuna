@@ -12,7 +12,9 @@ import (
 
 	"kizuna/meeting/internal/config"
 	handler "kizuna/meeting/internal/handler/http"
+	"kizuna/meeting/internal/livekit"
 	"kizuna/meeting/internal/repository"
+	"kizuna/meeting/internal/service"
 )
 
 func main() {
@@ -38,15 +40,25 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	var repo repository.Repository
 	db, err := repository.NewDB(ctx, cfg.DSN())
 	if err != nil {
-		logger.Warn("database pool initialization warning", slog.String("error", err.Error()))
+		logger.Warn("database pool initialization warning; falling back to in-memory repository", slog.String("error", err.Error()))
+		repo = repository.NewMemoryRepository()
 	} else {
 		defer db.Close()
+		if err := db.EnsureSchema(ctx); err != nil {
+			logger.Warn("database schema auto-migration warning", slog.String("error", err.Error()))
+		}
+		repo = repository.NewPostgresRepository(db.Pool)
 	}
 
+	// Initialize LiveKit token provider and meeting service
+	tokenSigner := livekit.NewTokenSigner(cfg.LiveKitAPIKey, cfg.LiveKitSecret, 6*time.Hour)
+	meetingService := service.NewMeetingService(repo, tokenSigner, cfg.LiveKitURL)
+
 	// Register routes on standard ServeMux
-	router := handler.NewRouter(logger, db)
+	router := handler.NewMeetingRouter(logger, meetingService, []byte(cfg.JWTSecret))
 
 	server := &http.Server{
 		Addr:         ":" + cfg.Port,

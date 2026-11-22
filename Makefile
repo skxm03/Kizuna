@@ -1,4 +1,4 @@
-.PHONY: help dev-infra stop-infra dev-api dev-meeting dev-realtime dev-web test lint build clean
+.PHONY: help dev-infra stop-infra dev-backend stop-backend dev-api dev-meeting dev-realtime dev-web test lint build clean
 
 # Default target
 .DEFAULT_GOAL := help
@@ -11,21 +11,27 @@ help: ## Show this help message
 	@echo "Targets:"
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-# Infrastructure
-dev-infra: ## Start PostgreSQL and Redis infrastructure via Docker Compose
+# Infrastructure & Full Backend via Docker Compose
+dev-backend: ## Run entire backend (postgres, redis, api, meeting, realtime, proxy) in Docker with Air live reload
+	docker compose up --build
+
+stop-backend: ## Stop all backend containers
+	docker compose down
+
+dev-infra: ## Start only PostgreSQL and Redis infrastructure in background
 	docker compose up -d postgres redis
 
 stop-infra: ## Stop Docker Compose infrastructure
 	docker compose down
 
-# Backend Services
-dev-api: ## Run the API service locally on port 8080
+# Individual Backend Services (Local with Air/Go)
+dev-api: ## Run API service locally on port 8080 (uses Air if installed)
 	$(MAKE) -C services/api run
 
-dev-meeting: ## Run the Meeting service locally on port 8081
+dev-meeting: ## Run Meeting service locally on port 8081 (uses Air if installed)
 	$(MAKE) -C services/meeting run
 
-dev-realtime: ## Run the Realtime service locally on port 8082
+dev-realtime: ## Run Realtime service locally on port 8082 (uses Air if installed)
 	$(MAKE) -C services/realtime run
 
 # Frontend Application
@@ -62,5 +68,4 @@ build: ## Build frontend assets and backend service binaries
 	$(MAKE) -C services/realtime build
 
 clean: ## Clean built binaries and temporary artifacts
-	rm -rf services/api/bin services/meeting/bin services/realtime/bin apps/web/dist
-
+	rm -rf services/api/bin services/meeting/bin services/realtime/bin apps/web/dist services/*/tmp

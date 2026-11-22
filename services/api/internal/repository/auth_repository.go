@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/jackc/pgx/v5"
 	"kizuna/api/internal/auth"
@@ -76,10 +77,7 @@ func (r *PostgresAuthRepository) CreateSession(ctx context.Context, s *domain.Se
 		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, user_agent, ip_address, rotation_counter)
 		VALUES ($1, $2, $3, $4, $5, $6, $7::inet, $8)
 	`
-	var ipParam any = nil
-	if s.IPAddress != "" {
-		ipParam = s.IPAddress
-	}
+	ipParam := cleanIP(s.IPAddress)
 
 	_, err := r.db.Pool.Exec(ctx, query,
 		s.ID,
@@ -142,10 +140,7 @@ func (r *PostgresAuthRepository) UpdateSession(ctx context.Context, s *domain.Se
 		    rotation_counter = $7
 		WHERE id = $8
 	`
-	var ipParam any = nil
-	if s.IPAddress != "" {
-		ipParam = s.IPAddress
-	}
+	ipParam := cleanIP(s.IPAddress)
 
 	res, err := r.db.Pool.Exec(ctx, query,
 		s.TokenHash,
@@ -162,6 +157,20 @@ func (r *PostgresAuthRepository) UpdateSession(ctx context.Context, s *domain.Se
 	}
 	if res.RowsAffected() == 0 {
 		return auth.ErrSessionNotFound
+	}
+	return nil
+}
+
+func cleanIP(raw string) any {
+	if raw == "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(raw)
+	if err == nil {
+		raw = host
+	}
+	if net.ParseIP(raw) != nil {
+		return raw
 	}
 	return nil
 }

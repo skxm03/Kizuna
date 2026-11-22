@@ -1,0 +1,122 @@
+package livekit_test
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"kizuna/meeting/internal/livekit"
+)
+
+func TestTokenSigner_CreateJoinToken(t *testing.T) {
+	apiKey := "devkey"
+	apiSecret := "secret123456789012345678901234567890"
+	ttl := 1 * time.Hour
+
+	signer := livekit.NewTokenSigner(apiKey, apiSecret, ttl)
+
+	ctx := context.Background()
+
+	t.Run("creates valid LiveKit token for attendee", func(t *testing.T) {
+		tokenStr, err := signer.CreateJoinToken(ctx, "abc-defg-hij", "user-123", "Alice", false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		parts := strings.Split(tokenStr, ".")
+		if len(parts) != 3 {
+			t.Fatalf("expected 3 parts in JWT, got %d", len(parts))
+		}
+
+		// Verify HMAC signature
+		mac := hmac.New(sha256.New, []byte(apiSecret))
+		mac.Write([]byte(parts[0] + "." + parts[1]))
+		expectedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+		if parts[2] != expectedSig {
+			t.Fatalf("invalid HMAC signature: got %s, expected %s", parts[2], expectedSig)
+		}
+
+		// Verify claims
+		claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			t.Fatalf("failed to decode claims: %v", err)
+		}
+
+		var claims struct {
+			Iss   string `json:"iss"`
+			Sub   string `json:"sub"`
+			Name  string `json:"name"`
+			Nbf   int64  `json:"nbf"`
+			Exp   int64  `json:"exp"`
+			Video struct {
+				Room           string `json:"room"`
+				RoomJoin       bool   `json:"roomJoin"`
+				CanPublish     bool   `json:"canPublish"`
+				CanSubscribe   bool   `json:"canSubscribe"`
+				CanPublishData bool   `json:"canPublishData"`
+				RoomAdmin      bool   `json:"roomAdmin"`
+			} `json:"video"`
+		}
+
+		if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+			t.Fatalf("failed to unmarshal claims: %v", err)
+		}
+
+		if claims.Iss != apiKey {
+			t.Errorf("expected iss %s, got %s", apiKey, claims.Iss)
+		}
+		if claims.Sub != "user-123" {
+			t.Errorf("expected sub user-123, got %s", claims.Sub)
+		}
+		if claims.Name != "Alice" {
+			t.Errorf("expected name Alice, got %s", claims.Name)
+		}
+		if claims.Video.Room != "abc-defg-hij" {
+			t.Errorf("expected room abc-defg-hij, got %s", claims.Video.Room)
+		}
+		if !claims.Video.RoomJoin || !claims.Video.CanPublish || !claims.Video.CanSubscribe || !claims.Video.CanPublishData {
+			t.Errorf("expected video permissions to be true: %+v", claims.Video)
+		}
+		if claims.Video.RoomAdmin {
+			t.Errorf("expected roomAdmin to be false for attendee")
+		}
+	})
+
+	t.Run("creates valid LiveKit token for host with roomAdmin grant", func(t *testing.T) {
+		tokenStr, err := signer.CreateJoinToken(ctx, "abc-defg-hij", "host-999", "Bob Host", true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		parts := strings.Split(tokenStr, ".")
+		claimsBytes, _ := base64.RawURLEncoding.DecodeString(parts[1])
+
+		var claims struct {
+			Video struct {
+				RoomAdmin bool `json:"roomAdmin"`
+			} `json:"video"`
+		}
+		_ = json.Unmarshal(claimsBytes, &claims)
+
+		if !claims.Video.RoomAdmin {
+			t.Errorf("expected roomAdmin to be true for host")
+		}
+	})
+
+	t.Run("rejects missing room or identity", func(t *testing.T) {
+		_, err := signer.CreateJoinToken(ctx, "", "user-123", "Alice", false)
+		if err == nil {
+			t.Error("expected error for empty room, got nil")
+		}
+
+		_, err = signer.CreateJoinToken(ctx, "abc-defg-hij", "", "Alice", false)
+		if err == nil {
+			t.Error("expected error for empty identity, got nil")
+		}
+	})
+}

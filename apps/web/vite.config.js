@@ -17,6 +17,10 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/api/v1/meetings': {
+        target: 'http://localhost:8081',
+        changeOrigin: true,
+      },
       '/api': {
         target: 'http://localhost:8080',
         changeOrigin: true,

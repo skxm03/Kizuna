@@ -1,6 +1,21 @@
 package domain
 
-import "time"
+import (
+	"crypto/rand"
+	"errors"
+	"math/big"
+	"regexp"
+	"time"
+)
+
+var (
+	ErrMeetingNotFound = errors.New("meeting not found")
+	ErrMeetingEnded    = errors.New("meeting has ended")
+	ErrWaitingForHost  = errors.New("waiting for host to start the meeting")
+	ErrUnauthorized    = errors.New("unauthorized")
+	ErrForbidden       = errors.New("forbidden: caller is not host")
+	ErrInvalidInput    = errors.New("invalid input")
+)
 
 // MeetingStatus represents the lifecycle state of a meeting.
 type MeetingStatus string
@@ -33,4 +48,41 @@ type Participant struct {
 	Role      string     `json:"role"` // host, attendee
 	JoinedAt  time.Time  `json:"joined_at"`
 	LeftAt    *time.Time `json:"left_at,omitempty"`
+}
+
+// UserIdentity represents the principal attempting to join or act on a meeting.
+type UserIdentity struct {
+	UserID  string `json:"user_id"`
+	Name    string `json:"name"`
+	IsGuest bool   `json:"is_guest"`
+}
+
+var slugRegex = regexp.MustCompile(`^[a-z]{3}-[a-z]{4}-[a-z]{3}$`)
+
+const letterCharset = "abcdefghijklmnopqrstuvwxyz"
+
+// GenerateRoomSlug produces a 10-character Google Meet style kebab slug (e.g. "abc-defg-hij").
+func GenerateRoomSlug() string {
+	charsetLen := big.NewInt(int64(len(letterCharset)))
+
+	genPart := func(length int) string {
+		bytes := make([]byte, length)
+		for i := 0; i < length; i++ {
+			num, err := rand.Int(rand.Reader, charsetLen)
+			if err != nil {
+				// Fallback to deterministic modulo if CSPRNG is interrupted
+				bytes[i] = letterCharset[i%len(letterCharset)]
+			} else {
+				bytes[i] = letterCharset[num.Int64()]
+			}
+		}
+		return string(bytes)
+	}
+
+	return genPart(3) + "-" + genPart(4) + "-" + genPart(3)
+}
+
+// IsValidRoomSlug checks whether a slug matches Google Meet format.
+func IsValidRoomSlug(slug string) bool {
+	return slugRegex.MatchString(slug)
 }

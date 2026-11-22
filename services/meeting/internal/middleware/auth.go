@@ -65,6 +65,11 @@ func UserIDFromContext(ctx context.Context) string {
 	return ""
 }
 
+// VerifyToken parses and verifies an access token string, returning the userID.
+func VerifyToken(tokenString string, jwtSecret []byte) (string, error) {
+	return verifyToken(tokenString, jwtSecret)
+}
+
 func verifyToken(tokenString string, jwtSecret []byte) (string, error) {
 	parts := strings.Split(tokenString, ".")
 	if len(parts) != 3 {

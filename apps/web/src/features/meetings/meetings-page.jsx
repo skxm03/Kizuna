@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/features/auth/use-auth';
 import { apiClient } from '@/lib/api-client';
@@ -9,30 +9,45 @@ export function MeetingsPage() {
   const navigate = useNavigate();
 
   const [title, setTitle] = useState('');
+  const [joinCode, setJoinCode] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [expandedMeetingId, setExpandedMeetingId] = useState(null);
+  const [activeMeetings, setActiveMeetings] = useState([]);
+  const [isLoadingMeetings, setIsLoadingMeetings] = useState(true);
 
-  const [activeMeetings, setActiveMeetings] = useState([
-    {
-      index: '01',
-      id: 'robotics-general-sync',
-      title: 'Autonomous Systems & Firmware Sync',
-      host: 'Alex Rivera',
-      status: 'active',
-      startedAt: '12m ago',
-      participantsCount: 4,
-    },
-    {
-      index: '02',
-      id: 'kizuna-architecture',
-      title: 'Kizuna Phase 1 Production Review',
-      host: user?.name || 'Session Host',
-      status: 'scheduled',
-      scheduledFor: 'Today 18:00 UTC',
-      participantsCount: 1,
-    },
-  ]);
+  // Fetch user meetings
+  useEffect(() => {
+    let isMounted = true;
+
+    async function loadMeetings() {
+      try {
+        const res = await apiClient.get('/api/v1/meetings');
+        if (isMounted && res.data?.meetings) {
+          const formatted = res.data.meetings.map((m, idx) => ({
+            index: String(idx + 1).padStart(2, '0'),
+            id: m.id,
+            roomName: m.room_name,
+            title: m.title,
+            host: m.host_id === user?.id ? (user?.name || 'You') : 'Club Host',
+            status: m.status,
+            startedAt: m.started_at ? new Date(m.started_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null,
+            createdAt: new Date(m.created_at).toLocaleDateString(),
+          }));
+          setActiveMeetings(formatted);
+        }
+      } catch {
+        // Fallback or empty if not reachable
+      } finally {
+        if (isMounted) setIsLoadingMeetings(false);
+      }
+    }
+
+    loadMeetings();
+    return () => {
+      isMounted = false;
+    };
+  }, [user]);
 
   const pastMeetings = [
     {
@@ -73,32 +88,29 @@ export function MeetingsPage() {
 
     try {
       const res = await apiClient.post('/api/v1/meetings', { title: meetingTitle });
-      const newMeetingId = res.data?.id || crypto.randomUUID().slice(0, 8);
-      navigate(`/meetings/${newMeetingId}`);
+      const roomSlug = res.data?.meeting?.room_name || res.data?.meeting?.id;
+      navigate(`/meetings/${roomSlug}`);
     } catch {
-      const fallbackId = (title ? title.toLowerCase().replace(/[^a-z0-9]/g, '-') : 'room') + '-' + Math.floor(1000 + Math.random() * 9000);
-      setActiveMeetings((prev) => [
-        {
-          index: `0${prev.length + 1}`,
-          id: fallbackId,
-          title: meetingTitle,
-          host: user?.name || 'You',
-          status: 'active',
-          startedAt: 'Just now',
-          participantsCount: 1,
-        },
-        ...prev,
-      ]);
+      // In case backend is offline, create local room fallback
+      const fallbackId = 'kzn-' + Math.random().toString(36).substring(2, 5) + '-' + Math.random().toString(36).substring(2, 5);
       navigate(`/meetings/${fallbackId}`);
     } finally {
       setIsCreating(false);
     }
   };
 
-  const copyInviteLink = (id) => {
-    const url = `${window.location.origin}/meetings/${id}`;
+  const handleJoinByCode = (e) => {
+    e.preventDefault();
+    const cleaned = joinCode.trim().replace(/^https?:\/\/[^/]+\/meetings\//, '');
+    if (cleaned) {
+      navigate(`/meetings/${cleaned}`);
+    }
+  };
+
+  const copyInviteLink = (roomSlug) => {
+    const url = `${window.location.origin}/meetings/${roomSlug}`;
     navigator.clipboard.writeText(url);
-    setCopiedId(id);
+    setCopiedId(roomSlug);
     setTimeout(() => setCopiedId(null), 2000);
   };
 
@@ -117,7 +129,7 @@ export function MeetingsPage() {
             Command Hub
           </h1>
           <p className="mt-6 max-w-[38ch] text-[16px] leading-relaxed text-[var(--ink2)]">
-            High-performance WebRTC video rooms and collaborative minute recording for university teams.
+            High-performance WebRTC video rooms with Google Meet style links and host-gated access for student clubs.
           </p>
 
           {/* Quick Immediate Session Box */}
@@ -144,82 +156,124 @@ export function MeetingsPage() {
               <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1.5" />
             </button>
           </form>
+
+          {/* Join Existing by Code or Link */}
+          <form
+            onSubmit={handleJoinByCode}
+            className="mt-4 border border-[var(--rule)] bg-[var(--s1)] p-6 space-y-4"
+          >
+            <div className="lbl--rule">
+              <span className="lbl text-[var(--ink)]">Join with Code or Link</span>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value)}
+                placeholder="e.g. abc-defg-hij or link"
+                className="h-12 flex-1 border border-[var(--rule-strong)] bg-[var(--bg)] px-3 font-ui text-sm text-[var(--ink)] focus:outline-2 focus:outline-[var(--focus)]"
+              />
+              <button
+                type="submit"
+                disabled={!joinCode.trim()}
+                className="h-12 border border-[var(--rule-strong)] bg-[var(--bg)] px-5 font-ui text-sm font-bold text-[var(--ink)] hover:bg-[var(--s2)] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Join
+              </button>
+            </div>
+          </form>
         </div>
 
-        {/* Right Column: Active Meetings List */}
+        {/* Right Column: Active & Scheduled Meetings List */}
         <div className="lg:col-span-7 space-y-6">
           <div className="lbl--rule mb-2">
-            <span className="lbl text-[var(--ink)]">Active &amp; Scheduled Calls ({activeMeetings.length})</span>
+            <span className="lbl text-[var(--ink)]">
+              Your Sessions ({activeMeetings.length})
+            </span>
           </div>
 
           <div className="border-t border-[var(--rule)]">
-            {activeMeetings.map((m) => (
-              <div
-                key={m.id}
-                className="grid grid-cols-1 gap-4 border-b border-[var(--rule)] py-6 sm:grid-cols-12 sm:items-baseline transition-colors hover:bg-[var(--s1)]/40"
-              >
-                {/* Index & Status */}
-                <div className="sm:col-span-3 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-display font-semibold text-lg text-[var(--ink2)]">{m.index}</span>
-                    {m.status === 'active' ? (
-                      <span className="inline-flex items-center gap-1.5 bg-[var(--red)] px-2 py-0.5 text-[10px] font-bold tracking-[0.16em] uppercase text-white">
-                        <Radio className="h-2.5 w-2.5 animate-pulse" />
-                        Live
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 border border-[var(--rule)] bg-[var(--s2)] px-2 py-0.5 text-[10px] font-medium tracking-[0.16em] uppercase text-[var(--ink2)]">
-                        Scheduled
-                      </span>
-                    )}
-                  </div>
-                  <div className="font-mono text-xs text-[var(--ink2)]">
-                    {m.startedAt || m.scheduledFor}
-                  </div>
-                </div>
-
-                {/* Bold Didone Headline & Metadata */}
-                <div className="sm:col-span-6 space-y-1">
-                  <h2 className="font-display text-2xl font-semibold tracking-[-0.01em] text-[var(--ink)] leading-snug">
-                    {m.title}
-                  </h2>
-                  <div className="text-xs text-[var(--ink2)]">
-                    Host: <span className="font-medium text-[var(--ink)]">{m.host}</span> &bull; {m.participantsCount} connected
-                  </div>
-                </div>
-
-                {/* Actions */}
-                <div className="flex items-center justify-start sm:justify-end gap-3 sm:col-span-3">
-                  <button
-                    type="button"
-                    onClick={() => copyInviteLink(m.id)}
-                    className="flex h-10 items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)] cursor-pointer"
-                    title="Copy room link"
-                  >
-                    {copiedId === m.id ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-[var(--ok)]" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                        <span>Link</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/meetings/${m.id}`)}
-                    className="group flex h-10 items-center justify-between gap-2 bg-[var(--red)] px-4 text-xs font-bold text-white transition-colors hover:bg-[var(--red-hover)] cursor-pointer"
-                  >
-                    <span>Enter</span>
-                    <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-1" />
-                  </button>
-                </div>
+            {isLoadingMeetings ? (
+              <div className="py-12 text-center text-sm font-mono text-[var(--ink2)]">
+                Loading sessions...
               </div>
-            ))}
+            ) : activeMeetings.length === 0 ? (
+              <div className="py-12 text-center text-sm text-[var(--ink2)]">
+                No active or scheduled meetings. Create an instant room to get started.
+              </div>
+            ) : (
+              activeMeetings.map((m) => (
+                <div
+                  key={m.id}
+                  className="grid grid-cols-1 gap-4 border-b border-[var(--rule)] py-6 sm:grid-cols-12 sm:items-baseline transition-colors hover:bg-[var(--s1)]/40"
+                >
+                  {/* Index & Status */}
+                  <div className="sm:col-span-3 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-display font-semibold text-lg text-[var(--ink2)]">{m.index}</span>
+                      {m.status === 'active' ? (
+                        <span className="inline-flex items-center gap-1.5 bg-[var(--red)] px-2 py-0.5 text-[10px] font-bold tracking-[0.16em] uppercase text-white">
+                          <Radio className="h-2.5 w-2.5 animate-pulse" />
+                          Live
+                        </span>
+                      ) : m.status === 'ended' ? (
+                        <span className="inline-flex items-center gap-1 border border-[var(--rule)] bg-[var(--s2)] px-2 py-0.5 text-[10px] font-medium tracking-[0.16em] uppercase text-[var(--ink2)]">
+                          Ended
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 border border-[var(--rule)] bg-[var(--s2)] px-2 py-0.5 text-[10px] font-medium tracking-[0.16em] uppercase text-[var(--ink2)]">
+                          Scheduled
+                        </span>
+                      )}
+                    </div>
+                    <div className="font-mono text-xs text-[var(--ink2)]">
+                      {m.startedAt ? `Started ${m.startedAt}` : m.createdAt}
+                    </div>
+                  </div>
+
+                  {/* Headline, Room Slug & Host */}
+                  <div className="sm:col-span-6 space-y-1">
+                    <h2 className="font-display text-2xl font-semibold tracking-[-0.01em] text-[var(--ink)] leading-snug">
+                      {m.title}
+                    </h2>
+                    <div className="text-xs text-[var(--ink2)] font-mono">
+                      Slug: <span className="text-[var(--ink)] font-semibold">{m.roomName}</span> &bull; Host: {m.host}
+                    </div>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="flex items-center justify-start sm:justify-end gap-3 sm:col-span-3">
+                    <button
+                      type="button"
+                      onClick={() => copyInviteLink(m.roomName)}
+                      className="flex h-10 items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)] cursor-pointer"
+                      title="Copy room link"
+                    >
+                      {copiedId === m.roomName ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-[var(--ok)]" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                          <span>Link</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/meetings/${m.roomName}`)}
+                      className="group flex h-10 items-center justify-between gap-2 bg-[var(--red)] px-4 text-xs font-bold text-white transition-colors hover:bg-[var(--red-hover)] cursor-pointer"
+                    >
+                      <span>{m.status === 'scheduled' ? 'Start' : 'Enter'}</span>
+                      <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-1" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </section>

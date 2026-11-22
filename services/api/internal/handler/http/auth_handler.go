@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -127,7 +128,7 @@ func (h *AuthHandler) HandleGoogleCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	ip := r.RemoteAddr
+	ip := extractClientIP(r)
 	ua := r.UserAgent()
 
 	tokens, err := h.sessionMgr.CreateSession(ctx, user.ID, ua, ip)
@@ -151,7 +152,7 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokens, err := h.sessionMgr.RotateSession(ctx, cookie.Value, r.UserAgent(), r.RemoteAddr)
+	tokens, err := h.sessionMgr.RotateSession(ctx, cookie.Value, r.UserAgent(), extractClientIP(r))
 	if err != nil {
 		if errors.Is(err, auth.ErrBreachDetected) {
 			h.clearAuthCookies(w)
@@ -288,4 +289,28 @@ func (h *AuthHandler) clearCookie(w http.ResponseWriter, name, path string) {
 		HttpOnly: true,
 		Expires:  time.Unix(0, 0),
 	})
+}
+
+func extractClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		ip := strings.TrimSpace(parts[0])
+		if net.ParseIP(ip) != nil {
+			return ip
+		}
+	}
+	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
+		ip := strings.TrimSpace(xrip)
+		if net.ParseIP(ip) != nil {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && net.ParseIP(host) != nil {
+		return host
+	}
+	if net.ParseIP(r.RemoteAddr) != nil {
+		return r.RemoteAddr
+	}
+	return ""
 }

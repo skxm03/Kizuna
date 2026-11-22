@@ -3,7 +3,11 @@
 BINARY_NAME=meeting
 
 run:
-	go run ./cmd/meeting
+	@if command -v air >/dev/null 2>&1; then \
+		air -c .air.toml; \
+	else \
+		go run ./cmd/meeting; \
+	fi
 
 build:
 	CGO_ENABLED=0 go build -o bin/$(BINARY_NAME) ./cmd/meeting
@@ -18,5 +22,4 @@ tidy:
 	go mod tidy
 
 clean:
-	rm -rf bin/
-
+	rm -rf bin/ tmp/

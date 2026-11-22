@@ -44,6 +44,9 @@ func main() {
 		logger.Warn("database pool initialization warning", slog.String("error", err.Error()))
 	} else {
 		defer db.Close()
+		if err := db.EnsureSchema(ctx); err != nil {
+			logger.Warn("database schema auto-migration warning", slog.String("error", err.Error()))
+		}
 	}
 
 	// Initialize Auth domain modules

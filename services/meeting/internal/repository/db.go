@@ -46,6 +46,42 @@ func (db *DB) Ping(ctx context.Context) error {
 	return db.Pool.Ping(ctx)
 }
 
+// EnsureSchema ensures required database tables and extensions exist on startup.
+func (db *DB) EnsureSchema(ctx context.Context) error {
+	if db == nil || db.Pool == nil {
+		return fmt.Errorf("database connection pool not initialized")
+	}
+
+	schema := `
+	CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+	CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+	CREATE TABLE IF NOT EXISTS meetings (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		title VARCHAR(255) NOT NULL,
+		description TEXT,
+		host_id UUID NOT NULL,
+		room_name VARCHAR(255) NOT NULL UNIQUE,
+		status VARCHAR(50) NOT NULL DEFAULT 'scheduled',
+		started_at TIMESTAMPTZ,
+		ended_at TIMESTAMPTZ,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
+
+	CREATE TABLE IF NOT EXISTS participants (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+		user_id UUID NOT NULL,
+		role VARCHAR(50) NOT NULL DEFAULT 'attendee',
+		joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		left_at TIMESTAMPTZ
+	);
+	`
+	_, err := db.Pool.Exec(ctx, schema)
+	return err
+}
+
 // Close gracefully terminates the connection pool.
 func (db *DB) Close() {
 	if db != nil && db.Pool != nil {
