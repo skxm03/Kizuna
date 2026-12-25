@@ -34,6 +34,8 @@ type CreateMeetingRequest struct {
 	Description string `json:"description"`
 }
 
+const maxJSONBodyBytes = 4096
+
 // CreateMeeting handles POST /api/v1/meetings.
 func (h *MeetingHandler) CreateMeeting(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.UserIDFromContext(r.Context())
@@ -44,7 +46,12 @@ func (h *MeetingHandler) CreateMeeting(w http.ResponseWriter, r *http.Request) {
 
 	var req CreateMeetingRequest
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+		var maxBytesErr *http.MaxBytesError
+		if err := json.NewDecoder(r.Body).Decode(&req); errors.As(err, &maxBytesErr) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 4KB limit")
+			return
+		}
 	}
 
 	meeting, err := h.service.CreateMeeting(r.Context(), userID, req.Title, req.Description)
@@ -92,7 +99,12 @@ func (h *MeetingHandler) JoinMeeting(w http.ResponseWriter, r *http.Request) {
 
 	var req JoinMeetingRequest
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+		var maxBytesErr *http.MaxBytesError
+		if err := json.NewDecoder(r.Body).Decode(&req); errors.As(err, &maxBytesErr) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 4KB limit")
+			return
+		}
 	}
 
 	// Extract user ID from auth context or cookie if present

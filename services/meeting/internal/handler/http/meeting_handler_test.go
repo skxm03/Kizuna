@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,9 +58,49 @@ func TestMeetingHandler(t *testing.T) {
 	var createdRoomSlug string
 	var createdMeetingID string
 
-	t.Run("POST /api/v1/meetings requires authentication", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings", bytes.NewBufferString(`{"title":"Sprint Sync"}`))
+	newPost := func(target, body string) *http.Request {
+		var r io.Reader
+		if body != "" {
+			r = bytes.NewBufferString(body)
+		}
+		req := httptest.NewRequest(http.MethodPost, target, r)
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Kizuna-Client", "web")
+		return req
+	}
+
+	t.Run("POST /api/v1/meetings rejects missing CSRF header or cross-site fetch", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings", bytes.NewBufferString(`{"title":"Evil"}`))
+		req.AddCookie(hostCookie)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden without X-Kizuna-Client, got %d", rr.Code)
+		}
+
+		req2 := newPost("/api/v1/meetings", `{"title":"Evil"}`)
+		req2.Header.Set("Sec-Fetch-Site", "cross-site")
+		req2.AddCookie(hostCookie)
+		rr2 := httptest.NewRecorder()
+		router.ServeHTTP(rr2, req2)
+		if rr2.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden for cross-site fetch, got %d", rr2.Code)
+		}
+	})
+
+	t.Run("POST /api/v1/meetings rejects oversized JSON body", func(t *testing.T) {
+		hugeBody := `{"title":"` + strings.Repeat("a", 5000) + `"}`
+		req := newPost("/api/v1/meetings", hugeBody)
+		req.AddCookie(hostCookie)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		if rr.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("expected 413 Request Entity Too Large, got %d", rr.Code)
+		}
+	})
+
+	t.Run("POST /api/v1/meetings requires authentication", func(t *testing.T) {
+		req := newPost("/api/v1/meetings", `{"title":"Sprint Sync"}`)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 
@@ -69,8 +110,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings creates a meeting", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings", bytes.NewBufferString(`{"title":"Sprint Sync"}`))
-		req.Header.Set("Content-Type", "application/json")
+		req := newPost("/api/v1/meetings", `{"title":"Sprint Sync"}`)
 		req.AddCookie(hostCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
@@ -127,7 +167,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings/{id}/join returns waiting_for_host before host arrives", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/"+createdRoomSlug+"/join", nil)
+		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/join", "")
 		req.AddCookie(attendeeCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
@@ -147,7 +187,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings/{id}/join activates meeting when host joins", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/"+createdRoomSlug+"/join", nil)
+		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/join", "")
 		req.AddCookie(hostCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
@@ -176,7 +216,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings/{id}/join allows attendee to join once active", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/"+createdRoomSlug+"/join", nil)
+		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/join", "")
 		req.AddCookie(attendeeCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
@@ -196,8 +236,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings/{id}/join allows unauthenticated guest with name", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/"+createdRoomSlug+"/join", bytes.NewBufferString(`{"name":"Guest Elena"}`))
-		req.Header.Set("Content-Type", "application/json")
+		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/join", `{"name":"Guest Elena"}`)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 
@@ -220,7 +259,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings/{id}/end forbidden for non-host", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/"+createdRoomSlug+"/end", nil)
+		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/end", "")
 		req.AddCookie(attendeeCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
@@ -231,7 +270,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings/{id}/end succeeds for host", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/"+createdRoomSlug+"/end", nil)
+		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/end", "")
 		req.AddCookie(hostCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
@@ -242,7 +281,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings/{id}/join returns 410 Gone for ended meeting", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/meetings/"+createdRoomSlug+"/join", nil)
+		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/join", "")
 		req.AddCookie(attendeeCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)

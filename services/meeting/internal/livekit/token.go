@@ -18,18 +18,19 @@ var (
 
 // VideoGrants defines LiveKit video room permissions.
 type VideoGrants struct {
-	Room           string `json:"room"`
-	RoomJoin       bool   `json:"roomJoin"`
-	CanPublish     bool   `json:"canPublish"`
-	CanSubscribe   bool   `json:"canSubscribe"`
-	CanPublishData bool   `json:"canPublishData"`
+	Room           string `json:"room,omitempty"`
+	RoomCreate     bool   `json:"roomCreate,omitempty"`
+	RoomJoin       bool   `json:"roomJoin,omitempty"`
+	CanPublish     bool   `json:"canPublish,omitempty"`
+	CanSubscribe   bool   `json:"canSubscribe,omitempty"`
+	CanPublishData bool   `json:"canPublishData,omitempty"`
 	RoomAdmin      bool   `json:"roomAdmin,omitempty"`
 }
 
 // LiveKitClaims defines standard claims for LiveKit access tokens.
 type LiveKitClaims struct {
 	Iss   string      `json:"iss"`
-	Sub   string      `json:"sub"`
+	Sub   string      `json:"sub,omitempty"`
 	Name  string      `json:"name,omitempty"`
 	Nbf   int64       `json:"nbf"`
 	Exp   int64       `json:"exp"`
@@ -62,10 +63,7 @@ func (s *TokenSigner) CreateJoinToken(ctx context.Context, room, identity, name 
 	}
 
 	now := time.Now()
-	headerJSON := `{"alg":"HS256","typ":"JWT"}`
-	headerB64 := base64.RawURLEncoding.EncodeToString([]byte(headerJSON))
-
-	claims := LiveKitClaims{
+	return s.signClaims(LiveKitClaims{
 		Iss:  s.apiKey,
 		Sub:  identity,
 		Name: name,
@@ -79,7 +77,26 @@ func (s *TokenSigner) CreateJoinToken(ctx context.Context, room, identity, name 
 			CanPublishData: true,
 			RoomAdmin:      isHost,
 		},
-	}
+	})
+}
+
+// CreateServerToken mints a short-lived LiveKit server JWT with roomCreate permission
+// (required by LiveKit RoomService Twirp endpoints such as DeleteRoom).
+func (s *TokenSigner) CreateServerToken(ctx context.Context) (string, error) {
+	now := time.Now()
+	return s.signClaims(LiveKitClaims{
+		Iss: s.apiKey,
+		Nbf: now.Add(-10 * time.Second).Unix(),
+		Exp: now.Add(5 * time.Minute).Unix(),
+		Video: VideoGrants{
+			RoomCreate: true,
+		},
+	})
+}
+
+func (s *TokenSigner) signClaims(claims LiveKitClaims) (string, error) {
+	headerJSON := `{"alg":"HS256","typ":"JWT"}`
+	headerB64 := base64.RawURLEncoding.EncodeToString([]byte(headerJSON))
 
 	claimsBytes, err := json.Marshal(claims)
 	if err != nil {

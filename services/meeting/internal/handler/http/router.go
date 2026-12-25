@@ -41,8 +41,9 @@ func NewMeetingRouter(logger *slog.Logger, svc service.Service, jwtSecret []byte
 	mux.Handle("POST /api/v1/meetings/{id}/end", authMiddleware(http.HandlerFunc(meetingHandler.EndMeeting)))
 	mux.HandleFunc("POST /api/v1/meetings/{id}/leave", meetingHandler.LeaveMeeting)
 
-	// Wrap mux with logging and panic recovery middlewares
-	handler := middleware.RequestLogger(logger)(mux)
+	// Wrap mux with CSRF defense, logging, and panic recovery middlewares
+	handler := middleware.RequireCSRF()(mux)
+	handler = middleware.RequestLogger(logger)(handler)
 	handler = middleware.Recoverer(logger)(handler)
 
 	return handler

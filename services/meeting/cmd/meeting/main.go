@@ -53,9 +53,13 @@ func main() {
 		repo = repository.NewPostgresRepository(db.Pool)
 	}
 
-	// Initialize LiveKit token provider and meeting service
+	// Initialize LiveKit token provider, room manager, and meeting service
+	if cfg.UsingPlaceholderLiveKit() {
+		logger.Warn("LiveKit Cloud credentials are using development placeholders; WebRTC media connections will fail until LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET are set")
+	}
 	tokenSigner := livekit.NewTokenSigner(cfg.LiveKitAPIKey, cfg.LiveKitSecret, 6*time.Hour)
-	meetingService := service.NewMeetingService(repo, tokenSigner, cfg.LiveKitURL)
+	roomManager := livekit.NewHTTPClient(cfg.LiveKitURL, tokenSigner, nil)
+	meetingService := service.NewMeetingService(repo, tokenSigner, cfg.LiveKitURL, service.WithRoomManager(roomManager))
 
 	// Register routes on standard ServeMux
 	router := handler.NewMeetingRouter(logger, meetingService, []byte(cfg.JWTSecret))

@@ -120,3 +120,61 @@ func TestTokenSigner_CreateJoinToken(t *testing.T) {
 		}
 	})
 }
+
+func TestTokenSigner_CreateServerToken(t *testing.T) {
+	apiKey := "devkey"
+	apiSecret := "secret123456789012345678901234567890"
+	signer := livekit.NewTokenSigner(apiKey, apiSecret, 1*time.Hour)
+
+	tokenStr, err := signer.CreateServerToken(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	parts := strings.Split(tokenStr, ".")
+	if len(parts) != 3 {
+		t.Fatalf("expected 3 JWT parts, got %d", len(parts))
+	}
+
+	mac := hmac.New(sha256.New, []byte(apiSecret))
+	mac.Write([]byte(parts[0] + "." + parts[1]))
+	expectedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if parts[2] != expectedSig {
+		t.Fatalf("invalid HMAC signature")
+	}
+
+	claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("failed to decode claims: %v", err)
+	}
+
+	var claims struct {
+		Iss   string `json:"iss"`
+		Sub   string `json:"sub"`
+		Nbf   int64  `json:"nbf"`
+		Exp   int64  `json:"exp"`
+		Video struct {
+			RoomCreate bool `json:"roomCreate"`
+			RoomJoin   bool `json:"roomJoin"`
+		} `json:"video"`
+	}
+	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+		t.Fatalf("failed to unmarshal claims: %v", err)
+	}
+
+	if claims.Iss != apiKey {
+		t.Errorf("expected iss %s, got %s", apiKey, claims.Iss)
+	}
+	if claims.Sub != "" {
+		t.Errorf("expected empty sub for server token, got %s", claims.Sub)
+	}
+	if !claims.Video.RoomCreate {
+		t.Errorf("expected video.roomCreate to be true")
+	}
+	if claims.Video.RoomJoin {
+		t.Errorf("expected video.roomJoin to be false for server token")
+	}
+	if claims.Exp-claims.Nbf > int64((10 * time.Minute).Seconds()) {
+		t.Errorf("expected short server token TTL, got %ds", claims.Exp-claims.Nbf)
+	}
+}

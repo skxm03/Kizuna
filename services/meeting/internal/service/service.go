@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -32,20 +33,35 @@ type Service interface {
 	ListUserMeetings(ctx context.Context, userID string) ([]*domain.Meeting, error)
 }
 
+// MeetingServiceOption configures optional dependencies on MeetingService.
+type MeetingServiceOption func(*MeetingService)
+
+// WithRoomManager attaches a LiveKit RoomManager for best-effort room teardown on EndMeeting.
+func WithRoomManager(rm livekit.RoomManager) MeetingServiceOption {
+	return func(s *MeetingService) {
+		s.roomManager = rm
+	}
+}
+
 // MeetingService implements Service.
 type MeetingService struct {
 	repo          repository.Repository
 	tokenProvider livekit.TokenProvider
+	roomManager   livekit.RoomManager
 	livekitURL    string
 }
 
 // NewMeetingService initializes a new MeetingService.
-func NewMeetingService(repo repository.Repository, tokenProvider livekit.TokenProvider, livekitURL string) *MeetingService {
-	return &MeetingService{
+func NewMeetingService(repo repository.Repository, tokenProvider livekit.TokenProvider, livekitURL string, opts ...MeetingServiceOption) *MeetingService {
+	svc := &MeetingService{
 		repo:          repo,
 		tokenProvider: tokenProvider,
 		livekitURL:    livekitURL,
 	}
+	for _, opt := range opts {
+		opt(svc)
+	}
+	return svc
 }
 
 func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, description string) (*domain.Meeting, error) {
@@ -53,7 +69,7 @@ func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, descr
 		return nil, domain.ErrUnauthorized
 	}
 
-	trimmedTitle := strings.TrimSpace(title)
+	trimmedTitle := truncateRunes(strings.TrimSpace(title), 120)
 	if trimmedTitle == "" {
 		trimmedTitle = "Untitled Meeting"
 	}
@@ -62,7 +78,7 @@ func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, descr
 	meeting := &domain.Meeting{
 		ID:          newUUID(),
 		Title:       trimmedTitle,
-		Description: strings.TrimSpace(description),
+		Description: truncateRunes(strings.TrimSpace(description), 500),
 		HostID:      hostID,
 		Status:      domain.StatusScheduled,
 		RoomName:    domain.GenerateRoomSlug(),
@@ -119,11 +135,11 @@ func (s *MeetingService) JoinMeeting(ctx context.Context, idOrRoomName string, i
 	// Prepare participant identity
 	participantUserID := identity.UserID
 	if participantUserID == "" {
-		// Guest participant: assign ephemeral UUID
-		participantUserID = newUUID()
+		// Guest participant: assign ephemeral guest-<uuid> identity (ADR 0003)
+		participantUserID = "guest-" + newUUID()
 	}
 
-	participantName := strings.TrimSpace(identity.Name)
+	participantName := truncateRunes(strings.TrimSpace(identity.Name), 80)
 	if participantName == "" {
 		if isHost {
 			participantName = "Host"
@@ -181,7 +197,23 @@ func (s *MeetingService) EndMeeting(ctx context.Context, idOrRoomName, userID st
 	}
 
 	now := time.Now()
-	return s.repo.UpdateMeetingStatus(ctx, meeting.ID, domain.StatusEnded, nil, &now)
+	if err := s.repo.UpdateMeetingStatus(ctx, meeting.ID, domain.StatusEnded, nil, &now); err != nil {
+		return err
+	}
+
+	// Best-effort LiveKit room teardown so connected peers receive ROOM_DELETED.
+	// DB state is authoritative: a LiveKit outage must not block the host from ending a meeting.
+	if s.roomManager != nil {
+		if err := s.roomManager.DeleteRoom(ctx, meeting.RoomName); err != nil {
+			slog.Warn("best-effort LiveKit DeleteRoom failed",
+				slog.String("meeting_id", meeting.ID),
+				slog.String("room_name", meeting.RoomName),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+
+	return nil
 }
 
 func (s *MeetingService) LeaveMeeting(ctx context.Context, idOrRoomName, userID string) error {
@@ -204,6 +236,14 @@ func (s *MeetingService) ListUserMeetings(ctx context.Context, userID string) ([
 		return nil, domain.ErrUnauthorized
 	}
 	return s.repo.ListMeetingsForUser(ctx, userID, 50)
+}
+
+func truncateRunes(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max])
 }
 
 // newUUID generates an RFC 4122 v4 UUID string using crypto/rand.

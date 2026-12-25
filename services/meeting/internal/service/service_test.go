@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,16 @@ import (
 	"kizuna/meeting/internal/repository"
 	"kizuna/meeting/internal/service"
 )
+
+type fakeRoomManager struct {
+	deletedRooms []string
+	err          error
+}
+
+func (f *fakeRoomManager) DeleteRoom(_ context.Context, roomName string) error {
+	f.deletedRooms = append(f.deletedRooms, roomName)
+	return f.err
+}
 
 func setupTestService() (service.Service, *repository.MemoryRepository) {
 	repo := repository.NewMemoryRepository()
@@ -123,8 +134,8 @@ func TestMeetingService(t *testing.T) {
 		if res.Role != "attendee" {
 			t.Errorf("expected role attendee for guest, got %s", res.Role)
 		}
-		if res.Identity == "" {
-			t.Errorf("expected generated identity for guest")
+		if !strings.HasPrefix(res.Identity, "guest-") {
+			t.Errorf("expected guest identity to have guest- prefix, got %q", res.Identity)
 		}
 		if res.ParticipantName != "Guest Charlie" {
 			t.Errorf("expected participant name Guest Charlie, got %s", res.ParticipantName)
@@ -176,6 +187,51 @@ func TestMeetingService(t *testing.T) {
 		_, err := svc.JoinMeeting(ctx, createdMeeting.RoomName, attendeeUser)
 		if !errors.Is(err, domain.ErrMeetingEnded) {
 			t.Errorf("expected ErrMeetingEnded, got %v", err)
+		}
+	})
+}
+
+func TestMeetingService_EndMeeting_DeletesLiveKitRoomBestEffort(t *testing.T) {
+	ctx := context.Background()
+	hostID := "host-uuid-1"
+
+	t.Run("calls DeleteRoom with meeting room name when host ends meeting", func(t *testing.T) {
+		repo := repository.NewMemoryRepository()
+		signer := livekit.NewTokenSigner("test-key", "test-secret-12345678901234567890123456", 1*time.Hour)
+		rm := &fakeRoomManager{}
+		svc := service.NewMeetingService(repo, signer, "wss://livekit.kizuna.local", service.WithRoomManager(rm))
+
+		m, err := svc.CreateMeeting(ctx, hostID, "Weekly Sync", "")
+		if err != nil {
+			t.Fatalf("create meeting: %v", err)
+		}
+		if err := svc.EndMeeting(ctx, m.ID, hostID); err != nil {
+			t.Fatalf("end meeting: %v", err)
+		}
+		if len(rm.deletedRooms) != 1 || rm.deletedRooms[0] != m.RoomName {
+			t.Fatalf("expected DeleteRoom(%q), got %v", m.RoomName, rm.deletedRooms)
+		}
+	})
+
+	t.Run("still ends meeting in DB if DeleteRoom fails", func(t *testing.T) {
+		repo := repository.NewMemoryRepository()
+		signer := livekit.NewTokenSigner("test-key", "test-secret-12345678901234567890123456", 1*time.Hour)
+		rm := &fakeRoomManager{err: errors.New("livekit unreachable")}
+		svc := service.NewMeetingService(repo, signer, "wss://livekit.kizuna.local", service.WithRoomManager(rm))
+
+		m, err := svc.CreateMeeting(ctx, hostID, "Weekly Sync", "")
+		if err != nil {
+			t.Fatalf("create meeting: %v", err)
+		}
+		if err := svc.EndMeeting(ctx, m.ID, hostID); err != nil {
+			t.Fatalf("expected best-effort nil error, got %v", err)
+		}
+		stored, err := svc.GetMeeting(ctx, m.ID)
+		if err != nil {
+			t.Fatalf("get meeting: %v", err)
+		}
+		if stored.Status != domain.StatusEnded {
+			t.Errorf("expected status ended, got %s", stored.Status)
 		}
 	})
 }

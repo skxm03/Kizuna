@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Config represents the Meeting service runtime configuration.
@@ -23,6 +24,13 @@ type Config struct {
 	JWTSecret     string
 }
 
+const (
+	defaultLiveKitURL    = "wss://livekit.kizuna.local"
+	defaultLiveKitAPIKey = "devkey"
+	defaultLiveKitSecret = "secret123456789012345678901234567890"
+	defaultJWTSecret     = "dev-insecure-jwt-secret-replace-in-production-32-bytes"
+)
+
 // Load reads meeting service configuration from environment variables.
 func Load() (*Config, error) {
 	cfg := &Config{
@@ -34,10 +42,10 @@ func Load() (*Config, error) {
 		PostgresPass:  getEnv("POSTGRES_PASSWORD", "change_me"),
 		PostgresDB:    getEnv("POSTGRES_DB", "kizuna"),
 		PostgresSSL:   getEnv("POSTGRES_SSLMODE", "disable"),
-		LiveKitURL:    getEnv("LIVEKIT_URL", "wss://livekit.kizuna.local"),
-		LiveKitAPIKey: getEnv("LIVEKIT_API_KEY", "devkey"),
-		LiveKitSecret: getEnv("LIVEKIT_API_SECRET", "secret123456789012345678901234567890"),
-		JWTSecret:     getEnv("JWT_SECRET", "dev-insecure-jwt-secret-replace-in-production-32-bytes"),
+		LiveKitURL:    getEnv("LIVEKIT_URL", defaultLiveKitURL),
+		LiveKitAPIKey: getEnv("LIVEKIT_API_KEY", defaultLiveKitAPIKey),
+		LiveKitSecret: getEnv("LIVEKIT_API_SECRET", defaultLiveKitSecret),
+		JWTSecret:     getEnv("JWT_SECRET", defaultJWTSecret),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -45,6 +53,13 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// UsingPlaceholderLiveKit returns true if any LiveKit credential is unset or uses dev placeholders.
+func (c *Config) UsingPlaceholderLiveKit() bool {
+	return c.LiveKitURL == "" || c.LiveKitURL == defaultLiveKitURL ||
+		c.LiveKitAPIKey == "" || c.LiveKitAPIKey == defaultLiveKitAPIKey ||
+		c.LiveKitSecret == "" || c.LiveKitSecret == defaultLiveKitSecret
 }
 
 // Validate verifies required configuration values.
@@ -60,6 +75,18 @@ func (c *Config) Validate() error {
 
 	if c.PostgresDB == "" {
 		return fmt.Errorf("POSTGRES_DB must not be empty")
+	}
+
+	if c.Env != "development" {
+		if c.UsingPlaceholderLiveKit() {
+			return fmt.Errorf("LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET must be configured outside development")
+		}
+		if !strings.HasPrefix(c.LiveKitURL, "wss://") && !strings.HasPrefix(c.LiveKitURL, "ws://") && !strings.HasPrefix(c.LiveKitURL, "https://") {
+			return fmt.Errorf("LIVEKIT_URL must use wss://, ws://, or https:// scheme")
+		}
+		if c.JWTSecret == "" || c.JWTSecret == defaultJWTSecret || len(c.JWTSecret) < 32 {
+			return fmt.Errorf("JWT_SECRET must be at least 32 bytes and non-default outside development")
+		}
 	}
 
 	return nil
