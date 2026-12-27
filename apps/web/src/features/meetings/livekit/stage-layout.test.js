@@ -7,13 +7,16 @@ import {
   resolveSpotlightIdentity,
   selectSpeakerCandidate,
   orderFilmstripTracks,
+  getScreenShareKey,
+  resolveActiveScreenShare,
+  classifyScreenShareError,
+  canBrowserShareScreen,
 } from './stage-layout.js';
 
 describe('resolveParticipantRole', () => {
-  it('identifies host, guest, and authenticated attendee', () => {
+  it('identifies host and authenticated attendee (ADR 0004)', () => {
     assert.equal(resolveParticipantRole('usr-host-1', 'usr-host-1'), 'host');
-    assert.equal(resolveParticipantRole('guest-abc-123', 'usr-host-1'), 'guest');
-    assert.equal(resolveParticipantRole('usr-member-2', 'usr-host-1'), 'attendee');
+    assert.equal(resolveParticipantRole('usr-attendee-2', 'usr-host-1'), 'attendee');
     assert.equal(resolveParticipantRole('', 'usr-host-1'), 'attendee');
   });
 });
@@ -157,5 +160,64 @@ describe('orderFilmstripTracks', () => {
       ordered.map((t) => t.participant.identity),
       ['bob', 'alice', 'me']
     );
+  });
+});
+
+describe('resolveActiveScreenShare', () => {
+  const shareA = { participant: { identity: 'alice' }, publication: { trackSid: 'TR_A' }, source: 'screen_share' };
+  const shareB = { participant: { identity: 'bob' }, publication: { trackSid: 'TR_B' }, source: 'screen_share' };
+
+  it('returns null when no screen shares are active', () => {
+    assert.equal(resolveActiveScreenShare({ screenShares: [], selectedShareKey: null, newestShareKey: null }), null);
+  });
+
+  it('prefers participant selectedShareKey, then newestShareKey, then first active share', () => {
+    const keyA = getScreenShareKey(shareA);
+    const keyB = getScreenShareKey(shareB);
+
+    assert.equal(
+      resolveActiveScreenShare({ screenShares: [shareA, shareB], selectedShareKey: keyA, newestShareKey: keyB }),
+      shareA
+    );
+    assert.equal(
+      resolveActiveScreenShare({ screenShares: [shareA, shareB], selectedShareKey: 'gone', newestShareKey: keyB }),
+      shareB
+    );
+    assert.equal(
+      resolveActiveScreenShare({ screenShares: [shareA, shareB], selectedShareKey: null, newestShareKey: 'gone' }),
+      shareA
+    );
+  });
+});
+
+describe('classifyScreenShareError', () => {
+  it('returns null when user cancels the browser picker', () => {
+    assert.equal(classifyScreenShareError({ name: 'NotAllowedError', message: 'Permission denied' }), null);
+    assert.equal(classifyScreenShareError({ name: 'AbortError', message: 'User aborted' }), null);
+  });
+
+  it('returns actionable message on OS-level or permissions-policy denial', () => {
+    const msg = classifyScreenShareError({
+      name: 'NotAllowedError',
+      message: 'Permission denied by system',
+    });
+    assert.ok(msg && /system|permission|screen recording/i.test(msg));
+  });
+
+  it('handles unsupported browser and generic capture errors', () => {
+    const unsupported = classifyScreenShareError({ name: 'DeviceUnsupportedError', message: 'getDisplayMedia not supported' });
+    assert.ok(unsupported && /not supported/i.test(unsupported));
+
+    const generic = classifyScreenShareError({ name: 'NotReadableError', message: 'Could not start video source' });
+    assert.ok(generic && /screen/i.test(generic));
+  });
+});
+
+describe('canBrowserShareScreen', () => {
+  it('checks navigator.mediaDevices.getDisplayMedia safely', () => {
+    assert.equal(canBrowserShareScreen(undefined), false);
+    assert.equal(canBrowserShareScreen({}), false);
+    assert.equal(canBrowserShareScreen({ mediaDevices: {} }), false);
+    assert.equal(canBrowserShareScreen({ mediaDevices: { getDisplayMedia: () => {} } }), true);
   });
 });

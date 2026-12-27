@@ -7,6 +7,11 @@ import (
 	"strconv"
 )
 
+const (
+	defaultJWTSecret     = "dev-insecure-jwt-secret-replace-in-production-32-bytes"
+	defaultAllowedOrigin = "http://localhost:5173"
+)
+
 // Config represents the Realtime service runtime configuration.
 type Config struct {
 	Env           string
@@ -14,6 +19,8 @@ type Config struct {
 	RedisHost     string
 	RedisPort     string
 	RedisPassword string
+	JWTSecret     string
+	AllowedOrigin string
 }
 
 // Load reads realtime service configuration from environment variables.
@@ -24,6 +31,8 @@ func Load() (*Config, error) {
 		RedisHost:     getEnv("REDIS_HOST", "localhost"),
 		RedisPort:     getEnv("REDIS_PORT", "6379"),
 		RedisPassword: getEnv("REDIS_PASSWORD", ""),
+		JWTSecret:     getEnv("JWT_SECRET", defaultJWTSecret),
+		AllowedOrigin: getEnv("ALLOWED_ORIGIN", defaultAllowedOrigin),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -42,6 +51,18 @@ func (c *Config) Validate() error {
 
 	if c.RedisHost == "" {
 		return fmt.Errorf("REDIS_HOST must not be empty")
+	}
+
+	if c.Env != "development" {
+		if c.JWTSecret == "" || c.JWTSecret == defaultJWTSecret || len(c.JWTSecret) < 32 {
+			return fmt.Errorf("JWT_SECRET must be at least 32 bytes and non-default outside development")
+		}
+		if c.AllowedOrigin == "" || c.AllowedOrigin == defaultAllowedOrigin {
+			return fmt.Errorf("ALLOWED_ORIGIN must be configured to a non-default origin outside development")
+		}
+		if c.RedisPassword == "" {
+			return fmt.Errorf("REDIS_PASSWORD must be configured outside development")
+		}
 	}
 
 	return nil

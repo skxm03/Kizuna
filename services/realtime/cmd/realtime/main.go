@@ -10,9 +10,12 @@ import (
 	"syscall"
 	"time"
 
+	"kizuna/realtime/internal/chat"
 	"kizuna/realtime/internal/config"
 	"kizuna/realtime/internal/handler"
+	"kizuna/realtime/internal/hub"
 	"kizuna/realtime/internal/pubsub"
+	ws "kizuna/realtime/internal/transport/websocket"
 )
 
 func main() {
@@ -34,7 +37,7 @@ func main() {
 		slog.String("port", cfg.Port),
 	)
 
-	// Initialize Redis client
+	// Initialize Redis client with graceful in-memory fallback in development
 	redisClient := pubsub.NewClient(cfg.RedisAddr(), cfg.RedisPassword)
 	defer func() {
 		if err := redisClient.Close(); err != nil {
@@ -42,15 +45,35 @@ func main() {
 		}
 	}()
 
+	var broadcaster pubsub.Broadcaster = redisClient
+	var readyPinger pubsub.Pinger = redisClient
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	if err := redisClient.Ping(pingCtx); err != nil {
+		if cfg.Env == "development" {
+			logger.Warn("redis unreachable in development; falling back to in-memory broadcaster", slog.String("error", err.Error()))
+			broadcaster = pubsub.NewMemoryBroadcaster()
+			readyPinger = nil
+		} else {
+			logger.Error("redis connection required outside development", slog.String("error", err.Error()))
+			pingCancel()
+			os.Exit(1)
+		}
+	}
+	pingCancel()
+
+	// Wire chat service, room hub, and WebSocket transport
+	roomHub := hub.NewRoomHub(logger, broadcaster)
+	chatSvc := chat.NewService(broadcaster)
+	wsServer := ws.NewServer(logger, roomHub, chatSvc, []byte(cfg.JWTSecret), cfg.AllowedOrigin)
+
 	// Register routes on standard ServeMux
-	router := handler.NewRouter(logger, redisClient)
+	router := handler.NewRouterWithWS(logger, readyPinger, wsServer)
 
 	server := &http.Server{
-		Addr:         ":" + cfg.Port,
-		Handler:      router,
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              ":" + cfg.Port,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	// Listen for shutdown signals
@@ -82,6 +105,7 @@ func main() {
 				logger.Error("failed to forcibly close server", slog.String("error", closeErr.Error()))
 			}
 		}
+		roomHub.Shutdown()
 		logger.Info("realtime service stopped gracefully")
 	}
 }

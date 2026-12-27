@@ -2,31 +2,40 @@ package domain
 
 import "time"
 
-// EventType represents the category of a realtime message.
+// EventType represents the category of a realtime WebSocket message.
 type EventType string
 
 const (
-	EventChatJoined  EventType = "chat.joined"
-	EventChatLeft    EventType = "chat.left"
-	EventChatMessage EventType = "chat.message"
-	EventPresence    EventType = "presence.update"
+	EventAuth                      EventType = "auth"
+	EventAuthOK                    EventType = "auth.ok"
+	EventChatSend                  EventType = "chat.send"
+	EventChatMessage               EventType = "chat.message"
+	EventControlParticipantMuted   EventType = "control.participant_muted"
+	EventControlParticipantRemoved EventType = "control.participant_removed"
+	EventControlScreenSharePolicy  EventType = "control.screen_share_policy"
+	EventControlMeetingEnded       EventType = "control.meeting_ended"
+	EventError                     EventType = "error"
 )
 
-// Event is the envelope for realtime WebSocket broadcasts.
+// Event is a generic envelope for realtime WebSocket broadcasts and control events.
 type Event struct {
 	ID        string    `json:"id"`
 	Type      EventType `json:"type"`
-	RoomID    string    `json:"room_id"`
+	Room      string    `json:"room"`
 	SenderID  string    `json:"sender_id"`
 	Payload   any       `json:"payload"`
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// ChatMessage represents a text message in meeting chat.
+// ChatMessage represents an ephemeral, canonically ordered in-meeting chat message.
 type ChatMessage struct {
-	ID       string    `json:"id"`
-	RoomID   string    `json:"room_id"`
-	SenderID string    `json:"sender_id"`
-	Content  string    `json:"content"`
-	SentAt   time.Time `json:"sent_at"`
+	Type       EventType `json:"type"`
+	ID         string    `json:"id"`
+	Seq        int64     `json:"seq"`
+	Room       string    `json:"room"`
+	SenderID   string    `json:"sender_id"`
+	SenderName string    `json:"sender_name"`
+	SenderRole string    `json:"sender_role"`
+	Content    string    `json:"content"`
+	SentAt     time.Time `json:"sent_at"`
 }

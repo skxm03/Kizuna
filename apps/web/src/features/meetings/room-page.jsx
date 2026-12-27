@@ -2,20 +2,24 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '@/features/auth/use-auth';
 import { apiClient } from '@/lib/api-client';
+import { normalizeApiError } from '@/lib/api-error';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
 import { usePrejoinMedia } from './livekit/use-prejoin-media';
 import { ActiveMeetingWorkspace } from './livekit/active-meeting-workspace';
+import { InviteDialog } from './invite-dialog';
 import {
   Mic,
   MicOff,
   Video,
   VideoOff,
   Copy,
-  Check,
+  Mail,
+  ArrowLeft,
   ArrowRight,
-  Clock,
-  AlertCircle,
+  ChevronDown,
   RefreshCw,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 export function RoomPage() {
@@ -23,11 +27,38 @@ export function RoomPage() {
   return <RoomPageContent key={roomId} roomId={roomId} />;
 }
 
+function RoomHeader({ onBack }) {
+  return (
+    <div className="flex items-center justify-between">
+      <div className="flex items-center gap-1 sm:gap-2">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="-ml-2 flex h-11 w-11 cursor-pointer items-center justify-center border-0 bg-transparent text-[var(--ink2)] transition-colors hover:text-[var(--ink)] sm:h-9 sm:w-9"
+            aria-label="Back to meetings"
+            title="Back to meetings"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
+        <Link to="/" viewTransition className="flex items-baseline gap-2 text-inherit no-underline">
+          <span className="font-display text-2xl font-semibold tracking-[-0.03em] text-[var(--ink)]">
+            Kizuna
+          </span>
+          <span className="font-jp text-base font-bold text-[var(--red)]">絆</span>
+        </Link>
+      </div>
+      <ThemeToggle />
+    </div>
+  );
+}
+
 function RoomPageContent({ roomId }) {
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  // Client view lifecycle: 'PREJOIN' | 'LIVE' | 'LEFT' | 'ENDED' | 'NOT_FOUND'
+  // Client view lifecycle: 'PREJOIN' | 'LIVE' | 'LEFT' | 'REMOVED' | 'ENDED' | 'NOT_FOUND'
   const [lifecycleState, setLifecycleState] = useState('PREJOIN');
 
   // Meeting metadata from backend
@@ -35,9 +66,12 @@ function RoomPageContent({ roomId }) {
   const [errorMessage, setErrorMessage] = useState('');
   const [isJoining, setIsJoining] = useState(false);
 
+  // Mobile progressive disclosure for device pickers
+  const [showMobileDevices, setShowMobileDevices] = useState(false);
+  const [showInviteDialog, setShowInviteDialog] = useState(false);
+
   // Live meeting credentials (populated from POST /api/v1/meetings/{id}/join)
-  const [participantRole, setParticipantRole] = useState('attendee'); // 'host' | 'attendee'
-  const [guestName, setGuestName] = useState('');
+  const [participantRole, setParticipantRole] = useState('attendee');
   const [joinCredentials, setJoinCredentials] = useState(null);
 
   // Tracks the latest media/device selection so Rejoin restores actual live settings
@@ -52,39 +86,35 @@ function RoomPageContent({ roomId }) {
     }
   }, [prejoin.stream, prejoin.camEnabled, lifecycleState]);
 
-  const [messages, setMessages] = useState([
-    {
-      id: 'msg-1',
-      sender: 'System',
-      text: 'Meeting room opened. Chat and minutes are available in the side panel.',
-      time: new Date().toTimeString().slice(0, 5),
-      isSystem: true,
-    },
-  ]);
-  const [newMessage, setNewMessage] = useState('');
-
   const [minutesText, setMinutesText] = useState(
-    `# Meeting: ${roomId}\nDate: ${new Date().toLocaleDateString()}\n\n## 1. Agenda Items\n- \n\n## 2. Decisions\n- \n\n## 3. Action Items\n- [ ] `
+    `# ${roomId}\nDate: ${new Date().toLocaleDateString()}\n\n## Agenda\n- \n\n## Decisions\n- \n\n## Action items\n- [ ] `
   );
   const [copiedMinutes, setCopiedMinutes] = useState(false);
 
-  // 1. Fetch meeting metadata on mount and poll if scheduled
+  const encodedRoomId = encodeURIComponent(roomId || '');
+
+  // 1. Fetch meeting metadata on mount and poll while waiting in PREJOIN
   useEffect(() => {
+    if (lifecycleState !== 'PREJOIN') return undefined;
+
     let isMounted = true;
     let pollTimer = null;
 
     async function fetchMeetingDetails() {
       try {
-        const res = await apiClient.get(`/api/v1/meetings/${roomId}`);
+        const res = await apiClient.get(`/api/v1/meetings/${encodedRoomId}`);
         if (!isMounted) return;
 
         const m = res.data?.meeting;
         setMeeting(m);
 
         if (m.status === 'ended') {
+          if (pollTimer) {
+            window.clearInterval(pollTimer);
+            pollTimer = null;
+          }
           setLifecycleState('ENDED');
         } else if (m.status === 'scheduled') {
-          // Poll every 5s if scheduled and caller is not host, to detect when host starts
           if (!pollTimer && (!user || user.id !== m.host_id)) {
             pollTimer = window.setInterval(fetchMeetingDetails, 5000);
           }
@@ -94,10 +124,17 @@ function RoomPageContent({ roomId }) {
         }
       } catch (err) {
         if (!isMounted) return;
-        if (err.response?.status === 404) {
+        const norm = normalizeApiError(err, 'Could not connect to the meeting service.');
+        if (norm.status === 404) {
           setLifecycleState('NOT_FOUND');
+        } else if (norm.status === 403 && norm.code === 'participant_removed') {
+          if (pollTimer) {
+            window.clearInterval(pollTimer);
+            pollTimer = null;
+          }
+          setLifecycleState('REMOVED');
         } else {
-          setErrorMessage('Failed to connect to meeting service.');
+          setErrorMessage(norm.message);
         }
       }
     }
@@ -108,7 +145,7 @@ function RoomPageContent({ roomId }) {
       isMounted = false;
       if (pollTimer) window.clearInterval(pollTimer);
     };
-  }, [roomId, user]);
+  }, [encodedRoomId, user, lifecycleState]);
 
   const isHost = Boolean(user && meeting && user.id === meeting.host_id);
   const isScheduled = meeting?.status === 'scheduled';
@@ -117,22 +154,22 @@ function RoomPageContent({ roomId }) {
     lastMediaRef.current = { ...(lastMediaRef.current || {}), ...patch };
   }, []);
 
-  // 2. Join / Start / Rejoin meeting action
+  // 2. Join / Start / Rejoin meeting action (authenticated-only per ADR 0004)
   const handleEnterRoom = async ({ useLastMedia = false } = {}) => {
     setErrorMessage('');
     setIsJoining(true);
 
-    const displayName = user?.name || guestName.trim() || 'Guest';
+    const displayName = user?.name || 'Attendee';
 
     try {
-      const res = await apiClient.post(`/api/v1/meetings/${roomId}/join`, {
+      const res = await apiClient.post(`/api/v1/meetings/${encodedRoomId}/join`, {
         name: displayName,
       });
 
       const data = res.data;
       if (!data?.token || !data?.livekit_url) {
-        setErrorMessage('Meeting service did not return LiveKit media credentials.');
-        return false;
+        setErrorMessage('Could not retrieve media credentials. Try again.');
+        return 'failed';
       }
 
       const initialMedia =
@@ -155,34 +192,52 @@ function RoomPageContent({ roomId }) {
       }
       setJoinCredentials({
         token: data.token,
+        realtimeToken: data.realtime_token || '',
+        identity: data.identity || user?.id || '',
         livekitUrl: data.livekit_url,
         initialMedia,
       });
       setLifecycleState('LIVE');
-      return true;
+      return 'ok';
     } catch (err) {
       if (err.response?.status === 412) {
-        setErrorMessage('The meeting has not started yet. Waiting for the host to join.');
-      } else if (err.response?.status === 410) {
-        setLifecycleState('ENDED');
-      } else {
-        setErrorMessage(
-          err.response?.data?.message || 'Unable to join the room. Please try again.'
-        );
+        setErrorMessage('Waiting for the host to start the meeting.');
+        return 'failed';
       }
-      return false;
+      if (err.response?.status === 410) {
+        prejoin.stopPreview();
+        setJoinCredentials(null);
+        setLifecycleState('ENDED');
+        return 'terminal';
+      }
+      if (
+        err.response?.status === 403 &&
+        err.response?.data?.code === 'participant_removed'
+      ) {
+        prejoin.stopPreview();
+        setJoinCredentials(null);
+        setLifecycleState('REMOVED');
+        return 'terminal';
+      }
+      setErrorMessage(
+        err.response?.data?.message || 'Unable to join. Try again.'
+      );
+      return 'failed';
     } finally {
       setIsJoining(false);
     }
   };
 
   // 3. Participant leaves room (does NOT end meeting for others)
-  const handleLeaveRoom = async () => {
-    try {
-      await apiClient.post(`/api/v1/meetings/${roomId}/leave`);
-    } catch {
-      // Ignore network errors on departure
+  const handleLeaveRoom = async ({ skipServer = false } = {}) => {
+    if (!skipServer) {
+      try {
+        await apiClient.post(`/api/v1/meetings/${encodedRoomId}/leave`);
+      } catch {
+        // Ignore network errors on departure
+      }
     }
+    setErrorMessage('');
     prejoin.stopPreview();
     setJoinCredentials(null);
     setLifecycleState('LEFT');
@@ -191,81 +246,60 @@ function RoomPageContent({ roomId }) {
   // 4. Host explicitly ends meeting for ALL participants
   const handleEndMeetingForAll = async () => {
     try {
-      await apiClient.post(`/api/v1/meetings/${roomId}/end`);
+      await apiClient.post(`/api/v1/meetings/${encodedRoomId}/end`);
     } catch (err) {
-      // Treat 410 Gone as already ended; surface all other errors so the host can retry
       if (err.response?.status !== 410) {
         throw new Error(
           err.response?.data?.message ||
-            'Failed to end the meeting. Please check your connection and try again.'
+            'Could not end the meeting. Check your connection and try again.'
         );
       }
     }
+    setErrorMessage('');
     prejoin.stopPreview();
     setJoinCredentials(null);
     setLifecycleState('ENDED');
   };
 
-  const handleSendMessage = (e) => {
-    e.preventDefault();
-    if (!newMessage.trim()) return;
-
-    const senderName = user?.name || guestName.trim() || 'Guest';
-    const msg = {
-      id: crypto.randomUUID(),
-      sender: senderName,
-      text: newMessage.trim(),
-      time: new Date().toTimeString().slice(0, 5),
-      isSystem: false,
-    };
-    setMessages((prev) => [...prev, msg]);
-    setNewMessage('');
-  };
-
   const handleCopyMinutes = () => {
-    navigator.clipboard?.writeText(minutesText).catch(() => {});
-    setCopiedMinutes(true);
-    window.setTimeout(() => setCopiedMinutes(false), 2000);
+    navigator.clipboard
+      ?.writeText(minutesText)
+      ?.then(() => {
+        setCopiedMinutes(true);
+        window.setTimeout(() => setCopiedMinutes(false), 2000);
+      })
+      .catch(() => {});
   };
+
+  const goHome = () => navigate('/', { viewTransition: true });
 
   // ----------------------------------------------------
   // STATE 0: MEETING NOT FOUND
   // ----------------------------------------------------
   if (lifecycleState === 'NOT_FOUND') {
     return (
-      <div className="flex min-h-screen flex-col justify-between bg-[var(--bg)] p-[var(--m)] text-[var(--ink)]">
-        <div className="flex items-center justify-between border-b border-[var(--rule)] pb-4">
-          <div className="flex items-baseline gap-3">
-            <span className="font-display text-2xl font-bold text-[var(--ink)]">
-              Kizuna
-            </span>
-            <span className="font-jp text-base font-bold text-[var(--red)]">絆</span>
-          </div>
-          <ThemeToggle />
-        </div>
+      <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
+        <RoomHeader onBack={goHome} />
 
-        <div className="mx-auto my-auto max-w-md py-12 text-center">
-          <AlertCircle className="mx-auto mb-4 h-12 w-12 text-[var(--red)]" />
-          <h1 className="font-display text-3xl font-semibold text-[var(--ink)]">
-            Meeting Not Found
+        <div className="mx-auto my-auto w-full max-w-md py-10 text-center">
+          <h1 className="font-display text-[clamp(32px,8vw,44px)] leading-tight font-semibold tracking-[-0.02em] text-[var(--ink)]">
+            Meeting not found
           </h1>
           <p className="mt-3 text-sm leading-relaxed text-[var(--ink2)]">
-            No meeting was found for room name{' '}
-            <code className="font-mono font-bold text-[var(--ink)]">{roomId}</code>.
-            Verify the join link or start a new room from the hub.
+            No meeting exists for{' '}
+            <code className="font-mono font-semibold text-[var(--ink)]">{roomId}</code>.
           </p>
           <button
             type="button"
-            onClick={() => navigate('/')}
-            className="mt-8 cursor-pointer bg-[var(--red)] px-6 py-3 font-ui text-sm font-bold text-white hover:bg-[var(--red-hover)]"
+            onClick={goHome}
+            className="btn-hanko mt-8 inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-3 bg-[var(--red)] px-6 font-ui text-sm font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] sm:w-auto"
           >
-            Return to Hub
+            <span>Back to meetings</span>
+            <ArrowRight className="btn-hanko-arrow h-4 w-4" />
           </button>
         </div>
 
-        <div className="border-t border-[var(--rule)] pt-4 text-xs text-[var(--ink2)]">
-          &copy; {new Date().getFullYear()} Kizuna
-        </div>
+        <div className="h-4" />
       </div>
     );
   }
@@ -275,25 +309,39 @@ function RoomPageContent({ roomId }) {
   // ----------------------------------------------------
   if (lifecycleState === 'PREJOIN') {
     const levelPct = Math.round(prejoin.audioLevel * 100);
+    const hasDeviceSelectors =
+      prejoin.audioDevices.length > 0 ||
+      prejoin.videoDevices.length > 0 ||
+      prejoin.canSelectAudioOutput;
 
     return (
-      <div className="flex min-h-screen flex-col justify-between bg-[var(--bg)] p-[var(--m)] text-[var(--ink)]">
-        <div className="flex items-center justify-between border-b border-[var(--rule)] pb-4">
-          <div className="flex items-baseline gap-3">
-            <span className="font-display text-2xl font-bold tracking-tight text-[var(--ink)]">
-              Kizuna
-            </span>
-            <span className="font-jp text-base font-bold text-[var(--red)]">絆</span>
-            <span className="lbl ml-4 text-[var(--ink2)]">Device Staging</span>
-          </div>
-          <ThemeToggle />
-        </div>
+      <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
+        <RoomHeader onBack={goHome} />
 
-        <div className="mx-auto my-auto w-full max-w-4xl py-8">
-          <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:items-center">
-            {/* Video preview tile, mic level meter & device selectors */}
-            <div className="space-y-3 lg:col-span-7">
-              <div className="relative aspect-video w-full overflow-hidden border border-[var(--rule-strong)] bg-[var(--s1)]">
+        <div className="mx-auto my-auto w-full max-w-4xl py-5 lg:py-8">
+          {/* Mobile-only compact title above video so you immediately see which room you're joining */}
+          <div className="mb-4 lg:hidden">
+            <h1 className="font-display text-[clamp(26px,7vw,36px)] leading-[1.05] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+              {meeting?.title || roomId}
+            </h1>
+            <div className="mt-1.5 flex items-center gap-2 text-[13px] text-[var(--ink2)]">
+              {meeting?.status === 'active' && (
+                <>
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--red-text)]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--red)]" />
+                    Live
+                  </span>
+                  <span aria-hidden="true">&middot;</span>
+                </>
+              )}
+              <span className="tabular-nums">{meeting?.room_name || roomId}</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center lg:gap-12">
+            {/* Video preview & device controls */}
+            <div className="space-y-3.5 lg:col-span-7">
+              <div className="relative aspect-[4/3] max-h-[38dvh] w-full overflow-hidden bg-[var(--s1)] sm:aspect-video lg:max-h-none">
                 {prejoin.camEnabled && prejoin.hasVideoTrack ? (
                   <video
                     ref={previewVideoRef}
@@ -303,20 +351,21 @@ function RoomPageContent({ roomId }) {
                     className="h-full w-full scale-x-[-1] object-cover"
                   />
                 ) : (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-3 text-[var(--ink2)]">
-                    <VideoOff className="h-10 w-10 text-[var(--rule-strong)]" />
-                    <span className="lbl text-xs">Camera is Off</span>
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[var(--ink2)]">
+                    <VideoOff className="h-8 w-8 text-[var(--rule-strong)]" />
+                    <span className="text-xs">Camera off</span>
                   </div>
                 )}
 
-                <div className="absolute bottom-4 left-4 flex gap-2">
+                {/* Centered 48x48 thumb controls on phones; bottom-left on desktop */}
+                <div className="absolute bottom-3.5 left-1/2 flex -translate-x-1/2 gap-3 lg:bottom-4 lg:left-4 lg:translate-x-0 lg:gap-2">
                   <button
                     type="button"
                     onClick={prejoin.toggleMic}
-                    className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-none border border-[var(--rule-strong)] transition-colors ${
+                    className={`flex h-12 w-12 cursor-pointer items-center justify-center rounded-none border border-[var(--rule-strong)] transition-colors lg:h-10 lg:w-10 ${
                       prejoin.micEnabled
-                        ? 'bg-[var(--bg)] text-[var(--ink)]'
-                        : 'bg-[var(--red)] text-white'
+                        ? 'bg-[var(--bg)]/95 text-[var(--ink)]'
+                        : 'border-[var(--red)] bg-[var(--red)] text-white'
                     }`}
                     title={prejoin.micEnabled ? 'Mute microphone' : 'Unmute microphone'}
                     aria-label={
@@ -324,18 +373,18 @@ function RoomPageContent({ roomId }) {
                     }
                   >
                     {prejoin.micEnabled ? (
-                      <Mic className="h-4 w-4" />
+                      <Mic className="h-5 w-5 lg:h-4 lg:w-4" />
                     ) : (
-                      <MicOff className="h-4 w-4" />
+                      <MicOff className="h-5 w-5 lg:h-4 lg:w-4" />
                     )}
                   </button>
                   <button
                     type="button"
                     onClick={prejoin.toggleCam}
-                    className={`flex h-10 w-10 cursor-pointer items-center justify-center rounded-none border border-[var(--rule-strong)] transition-colors ${
+                    className={`flex h-12 w-12 cursor-pointer items-center justify-center rounded-none border border-[var(--rule-strong)] transition-colors lg:h-10 lg:w-10 ${
                       prejoin.camEnabled
-                        ? 'bg-[var(--bg)] text-[var(--ink)]'
-                        : 'bg-[var(--red)] text-white'
+                        ? 'bg-[var(--bg)]/95 text-[var(--ink)]'
+                        : 'border-[var(--red)] bg-[var(--red)] text-white'
                     }`}
                     title={prejoin.camEnabled ? 'Turn camera off' : 'Turn camera on'}
                     aria-label={
@@ -343,102 +392,124 @@ function RoomPageContent({ roomId }) {
                     }
                   >
                     {prejoin.camEnabled ? (
-                      <Video className="h-4 w-4" />
+                      <Video className="h-5 w-5 lg:h-4 lg:w-4" />
                     ) : (
-                      <VideoOff className="h-4 w-4" />
+                      <VideoOff className="h-5 w-5 lg:h-4 lg:w-4" />
                     )}
                   </button>
                 </div>
               </div>
 
-              {/* Pre-join live microphone input level meter */}
-              <div className="flex items-center gap-3 border border-[var(--rule)] bg-[var(--s1)] px-3 py-2">
-                <span className="lbl shrink-0 text-[10px] text-[var(--ink2)]">
-                  Mic Input
-                </span>
+              {/* Microphone level bar */}
+              <div className="flex items-center gap-3">
+                <span className="shrink-0 text-xs text-[var(--ink2)]">Mic</span>
                 <div
                   role="meter"
                   aria-label="Microphone input level"
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={prejoin.micEnabled ? levelPct : 0}
-                  className="h-1.5 flex-1 overflow-hidden bg-[var(--s2)]"
+                  className="h-1 flex-1 overflow-hidden bg-[var(--s2)]"
                 >
                   <div
                     className="h-full bg-[var(--red)] transition-[width] duration-75"
                     style={{ width: `${prejoin.micEnabled ? levelPct : 0}%` }}
                   />
                 </div>
-                <span className="font-mono text-[10px] text-[var(--ink2)]">
+                <span className="text-xs text-[var(--ink2)]">
                   {prejoin.micEnabled && prejoin.hasAudioTrack ? 'Active' : 'Muted'}
                 </span>
               </div>
 
-              {/* Pre-join device selectors */}
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {prejoin.audioDevices.length > 0 && (
-                  <label className="flex flex-col gap-1">
-                    <span className="lbl text-[10px] text-[var(--ink2)]">
-                      Microphone
+              {/* Mobile disclosure toggle for device pickers so Join stays above the fold */}
+              {hasDeviceSelectors && (
+                <div className="lg:hidden">
+                  <button
+                    type="button"
+                    aria-expanded={showMobileDevices}
+                    onClick={() => setShowMobileDevices((v) => !v)}
+                    className="flex min-h-[40px] w-full cursor-pointer items-center justify-between border-0 bg-transparent py-1.5 text-[13px] font-medium text-[var(--ink2)] transition-colors hover:text-[var(--ink)]"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      <span>Audio &amp; camera</span>
                     </span>
-                    <select
-                      value={prejoin.audioDeviceId}
-                      onChange={(e) => prejoin.setAudioDeviceId(e.target.value)}
-                      className="h-9 border border-[var(--rule)] bg-[var(--bg)] px-2.5 font-ui text-xs text-[var(--ink)] focus:border-[var(--rule-strong)]"
-                    >
-                      {prejoin.audioDevices.map((d, i) => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label || `Microphone ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+                    <ChevronDown
+                      className={`h-4 w-4 transition-transform duration-200 ease-[var(--ease-out)] ${
+                        showMobileDevices ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
 
-                {prejoin.videoDevices.length > 0 && (
-                  <label className="flex flex-col gap-1">
-                    <span className="lbl text-[10px] text-[var(--ink2)]">Camera</span>
-                    <select
-                      value={prejoin.videoDeviceId}
-                      onChange={(e) => prejoin.setVideoDeviceId(e.target.value)}
-                      className="h-9 border border-[var(--rule)] bg-[var(--bg)] px-2.5 font-ui text-xs text-[var(--ink)] focus:border-[var(--rule-strong)]"
-                    >
-                      {prejoin.videoDevices.map((d, i) => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label || `Camera ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+              {/* Device selectors — always visible on desktop, collapsible on phones */}
+              {hasDeviceSelectors && (
+                <div
+                  className={`grid-cols-1 gap-3 sm:grid-cols-2 ${
+                    showMobileDevices ? 'grid' : 'hidden lg:grid'
+                  }`}
+                >
+                  {prejoin.audioDevices.length > 0 && (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-[var(--ink2)]">Microphone</span>
+                      <select
+                        value={prejoin.audioDeviceId}
+                        onChange={(e) => prejoin.setAudioDeviceId(e.target.value)}
+                        className="h-11 border border-[var(--rule)] bg-[var(--bg)] px-2.5 font-ui text-base text-[var(--ink)] focus:border-[var(--rule-strong)] lg:h-9 lg:text-xs"
+                      >
+                        {prejoin.audioDevices.map((d, i) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label || `Microphone ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
 
-                {prejoin.canSelectAudioOutput && (
-                  <label className="flex flex-col gap-1 sm:col-span-2">
-                    <span className="lbl text-[10px] text-[var(--ink2)]">
-                      Speaker
-                    </span>
-                    <select
-                      value={prejoin.audioOutputId}
-                      onChange={(e) => prejoin.setAudioOutputId(e.target.value)}
-                      className="h-9 border border-[var(--rule)] bg-[var(--bg)] px-2.5 font-ui text-xs text-[var(--ink)] focus:border-[var(--rule-strong)]"
-                    >
-                      {prejoin.audioOutputDevices.map((d, i) => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label || `Speaker ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </div>
+                  {prejoin.videoDevices.length > 0 && (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-[var(--ink2)]">Camera</span>
+                      <select
+                        value={prejoin.videoDeviceId}
+                        onChange={(e) => prejoin.setVideoDeviceId(e.target.value)}
+                        className="h-11 border border-[var(--rule)] bg-[var(--bg)] px-2.5 font-ui text-base text-[var(--ink)] focus:border-[var(--rule-strong)] lg:h-9 lg:text-xs"
+                      >
+                        {prejoin.videoDevices.map((d, i) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label || `Camera ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {prejoin.canSelectAudioOutput && (
+                    <label className="flex flex-col gap-1 sm:col-span-2">
+                      <span className="text-xs text-[var(--ink2)]">Speaker</span>
+                      <select
+                        value={prejoin.audioOutputId}
+                        onChange={(e) => prejoin.setAudioOutputId(e.target.value)}
+                        className="h-11 border border-[var(--rule)] bg-[var(--bg)] px-2.5 font-ui text-base text-[var(--ink)] focus:border-[var(--rule-strong)] lg:h-9 lg:text-xs"
+                      >
+                        {prejoin.audioOutputDevices.map((d, i) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label || `Speaker ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
 
               {prejoin.permissionError && (
-                <div className="flex items-center justify-between gap-3 border border-[var(--rule)] bg-[var(--s2)] px-3 py-2 text-xs text-[var(--ink2)]">
+                <div className="flex items-center justify-between gap-3 bg-[var(--s1)] px-3 py-2.5 text-xs text-[var(--ink2)]">
                   <span>{prejoin.permissionError}</span>
                   <button
                     type="button"
                     onClick={prejoin.retryMedia}
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 border border-[var(--rule-strong)] bg-[var(--bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--s1)]"
+                    className="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1 border border-[var(--rule-strong)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:bg-[var(--s2)]"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>Retry</span>
@@ -447,123 +518,105 @@ function RoomPageContent({ roomId }) {
               )}
             </div>
 
-            {/* Room info, Host check & Enter action */}
-            <div className="space-y-6 lg:col-span-5">
-              <div className="lbl--rule">
-                <span className="lbl text-[var(--red-text)]">
-                  {meeting?.status === 'active' ? 'LIVE MEETING' : 'STAGING'}
-                </span>
-              </div>
-
-              <div>
-                <h2 className="font-display text-[clamp(28px,3.2vw,44px)] font-semibold leading-[1.05] tracking-[-0.02em] text-[var(--ink)]">
-                  {meeting?.title || `Room ${roomId}`}
-                </h2>
-                <div className="mt-1 font-mono text-xs text-[var(--ink2)]">
-                  Room:{' '}
-                  <span className="font-semibold text-[var(--ink)]">
-                    {meeting?.room_name || roomId}
-                  </span>
+            {/* Room info (desktop) & Thumb-zone Join CTA */}
+            <div className="space-y-4 lg:col-span-5 lg:space-y-6">
+              <div className="hidden lg:block">
+                <h1 className="font-display text-[clamp(30px,3.4vw,44px)] leading-[1.05] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+                  {meeting?.title || roomId}
+                </h1>
+                <div className="mt-2 flex items-center gap-2 text-xs text-[var(--ink2)]">
+                  {meeting?.status === 'active' && (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--red-text)]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--red)]" />
+                        Live
+                      </span>
+                      <span aria-hidden="true">&middot;</span>
+                    </>
+                  )}
+                  <span className="tabular-nums">{meeting?.room_name || roomId}</span>
                 </div>
               </div>
 
-              {/* Identity indicator / Guest input */}
-              <div className="space-y-3 border border-[var(--rule)] bg-[var(--s1)] p-4">
-                {user ? (
-                  <div className="text-[14px] leading-relaxed text-[var(--ink2)]">
-                    Signed in as{' '}
-                    <strong className="font-semibold text-[var(--ink)]">
-                      {user.name}
-                    </strong>
-                    {isHost && (
-                      <span className="ml-2 inline-flex items-center gap-1 bg-[var(--red)] px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase text-white">
-                        Host
-                      </span>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="lbl text-xs text-[var(--ink)]">
-                        Joining as Guest
-                      </span>
-                      <Link
-                        to={`/login?redirect=/meetings/${roomId}`}
-                        className="text-xs text-[var(--red-text)] hover:underline"
-                      >
-                        Sign In
-                      </Link>
-                    </div>
-                    <input
-                      type="text"
-                      value={guestName}
-                      onChange={(e) => setGuestName(e.target.value)}
-                      placeholder="Your display name (e.g. Elena)"
-                      className="h-10 w-full border border-[var(--rule-strong)] bg-[var(--bg)] px-3 font-ui text-sm text-[var(--ink)]"
-                    />
-                  </div>
-                )}
-              </div>
+              {/* Identity (always authenticated per ADR 0004) */}
+              <p className="text-sm text-[var(--ink2)]">
+                Joining as{' '}
+                <span className="font-medium text-[var(--ink)]">
+                  {user?.name || 'Attendee'}
+                </span>
+                {isHost && <span className="text-[var(--red-text)]"> &middot; Host</span>}
+              </p>
 
-              {/* Status Notice: Waiting for Host Gating */}
+              {/* Waiting for Host */}
               {isScheduled && !isHost && (
-                <div className="flex items-start gap-3 border border-[var(--rule)] bg-[var(--s2)] p-4 text-xs text-[var(--ink2)]">
-                  <Clock className="mt-0.5 h-5 w-5 shrink-0 text-[var(--red)]" />
-                  <div>
-                    <strong className="mb-1 block font-semibold text-[var(--ink)]">
-                      Waiting for host to start
-                    </strong>
-                    This meeting hasn&apos;t started yet. You will be able to enter as
-                    soon as the host arrives.
-                  </div>
+                <div className="flex items-center gap-3 bg-[var(--s1)] p-3.5 text-xs text-[var(--ink2)]">
+                  <EnsoLoader size="sm" />
+                  <span>Waiting for the host to start the meeting.</span>
                 </div>
               )}
 
               {/* Error Alert */}
               {errorMessage && (
-                <div className="border border-[var(--red)] bg-[var(--red)]/10 p-3 text-xs text-[var(--red-text)]">
+                <div className="bg-[var(--s1)] p-3 text-xs text-[var(--err)]">
                   {errorMessage}
                 </div>
               )}
 
               {/* Join / Start Button */}
-              <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => handleEnterRoom({ useLastMedia: false })}
+                disabled={isJoining || (isScheduled && !isHost)}
+                className={`btn-hanko flex min-h-[54px] w-full cursor-pointer items-center justify-between px-6 font-ui text-base font-semibold text-white ${
+                  isScheduled && !isHost
+                    ? 'cursor-not-allowed bg-[var(--rule-strong)] opacity-60'
+                    : 'bg-[var(--red)] hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]'
+                }`}
+              >
+                <span>
+                  {isJoining
+                    ? 'Joining...'
+                    : isHost && isScheduled
+                      ? 'Start meeting'
+                      : isScheduled
+                        ? 'Waiting for host'
+                        : 'Join meeting'}
+                </span>
+                <ArrowRight className="btn-hanko-arrow h-5 w-5" />
+              </button>
+
+              {isHost && meeting && meeting.status !== 'ended' && (
                 <button
                   type="button"
-                  onClick={() => handleEnterRoom({ useLastMedia: false })}
-                  disabled={
-                    isJoining || (isScheduled && !isHost) || (!user && !guestName.trim())
-                  }
-                  className={`group flex min-h-[56px] w-full cursor-pointer items-center justify-between px-6 font-ui text-[16px] font-bold text-white transition-colors duration-180 ${
-                    (isScheduled && !isHost) || (!user && !guestName.trim())
-                      ? 'cursor-not-allowed bg-[var(--rule-strong)] opacity-60'
-                      : 'bg-[var(--red)] hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]'
-                  }`}
+                  onClick={() => setShowInviteDialog(true)}
+                  className="btn-hanko flex h-11 w-full cursor-pointer items-center justify-center gap-2 border border-[var(--rule-strong)] bg-transparent px-4 font-ui text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)]"
                 >
-                  <span>
-                    {isJoining
-                      ? 'Connecting...'
-                      : isHost && isScheduled
-                        ? 'Start Meeting (Host)'
-                        : isScheduled
-                          ? 'Waiting for Host'
-                          : 'Enter Room'}
-                  </span>
-                  <ArrowRight className="h-5 w-5 transition-transform duration-240 group-hover:translate-x-2" />
+                  <Mail className="h-4 w-4 text-[var(--ink2)]" />
+                  <span>Invite people by email</span>
                 </button>
-              </div>
+              )}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-[var(--rule)] pt-4 text-xs text-[var(--ink2)]">
-          <span className="lbl">Kizuna 0.1 &bull; Phase 1</span>
+        {showInviteDialog && meeting && (
+          <InviteDialog
+            meeting={{
+              id: meeting.id,
+              roomName: meeting.room_name || roomId,
+              title: meeting.title || roomId,
+            }}
+            onClose={() => setShowInviteDialog(false)}
+          />
+        )}
+
+        <div className="hidden lg:block">
           <button
             type="button"
-            onClick={() => navigate('/')}
-            className="cursor-pointer border-0 bg-transparent text-[var(--ink2)] hover:text-[var(--ink)]"
+            onClick={goHome}
+            className="cursor-pointer border-0 bg-transparent text-xs text-[var(--ink2)] transition-colors hover:text-[var(--ink)]"
           >
-            Return to Hub
+            &larr; Back to meetings
           </button>
         </div>
       </div>
@@ -580,20 +633,25 @@ function RoomPageContent({ roomId }) {
         meeting={meeting}
         participantRole={participantRole}
         token={joinCredentials.token}
+        realtimeToken={joinCredentials.realtimeToken}
+        currentUserId={joinCredentials.identity}
         serverUrl={joinCredentials.livekitUrl}
         initialMedia={joinCredentials.initialMedia}
         onMediaStateChange={handleMediaStateChange}
         onLeaveRoom={handleLeaveRoom}
         onEndMeetingForAll={handleEndMeetingForAll}
+        onMeetingUpdate={setMeeting}
+        onRemoved={() => {
+          prejoin.stopPreview();
+          setJoinCredentials(null);
+          setLifecycleState('REMOVED');
+        }}
         onRoomEnded={() => {
+          prejoin.stopPreview();
           setJoinCredentials(null);
           setLifecycleState('ENDED');
         }}
         onRejoin={() => handleEnterRoom({ useLastMedia: true })}
-        messages={messages}
-        newMessage={newMessage}
-        onNewMessageChange={setNewMessage}
-        onSendMessage={handleSendMessage}
         minutesText={minutesText}
         onMinutesChange={setMinutesText}
       />
@@ -605,155 +663,176 @@ function RoomPageContent({ roomId }) {
   // ----------------------------------------------------
   if (lifecycleState === 'LEFT') {
     return (
-      <div className="flex min-h-screen flex-col justify-between bg-[var(--bg)] p-[var(--m)] text-[var(--ink)]">
-        <div className="flex items-center justify-between border-b border-[var(--rule)] pb-4">
-          <div className="flex items-baseline gap-3">
-            <span className="font-display text-2xl font-bold text-[var(--ink)]">
-              Kizuna
-            </span>
-            <span className="font-jp text-base font-bold text-[var(--red)]">絆</span>
-            <span className="lbl ml-4 text-[var(--ink2)]">Disconnected</span>
-          </div>
-          <ThemeToggle />
-        </div>
+      <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
+        <RoomHeader onBack={goHome} />
 
-        <div className="mx-auto my-auto w-full max-w-3xl py-12">
-          <span className="lbl mb-3 block text-[var(--red-text)]">
-            02 / LEFT MEETING
-          </span>
-          <h1 className="font-display text-[clamp(36px,4.5vw,64px)] font-semibold leading-[0.95] tracking-[-0.03em] text-[var(--ink)]">
+        <div className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
+          <h1 className="font-display text-[clamp(30px,8vw,56px)] leading-[0.98] font-semibold tracking-[-0.02em] text-[var(--ink)]">
             You left {meeting?.title || 'the meeting'}
           </h1>
-          <p className="mt-4 text-[15px] text-[var(--ink2)]">
-            The meeting remains active for other participants. You can rejoin with
-            your previous device settings or return to the hub.
+          <p className="mt-3 text-sm text-[var(--ink2)]">
+            The meeting is still active.
           </p>
 
           {errorMessage && (
-            <div className="mt-6 border border-[var(--red)] bg-[var(--red)]/10 p-3 text-xs text-[var(--red-text)]">
+            <div className="mt-6 bg-[var(--s1)] p-3 text-xs text-[var(--err)]">
               {errorMessage}
             </div>
           )}
 
-          <div className="mt-8 flex flex-wrap items-center gap-3">
+          <div className="mt-7 flex flex-col gap-3 sm:mt-8 sm:flex-row sm:items-center">
             <button
               type="button"
               disabled={isJoining}
               onClick={() => handleEnterRoom({ useLastMedia: true })}
-              className="group inline-flex min-h-[50px] cursor-pointer items-center gap-3 bg-[var(--red)] px-6 font-ui text-sm font-bold text-white transition-colors hover:bg-[var(--red-hover)] disabled:opacity-60"
+              className="btn-hanko inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2.5 bg-[var(--red)] px-6 font-ui text-sm font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] disabled:opacity-60 sm:w-auto"
             >
               <RefreshCw
                 className={`h-4 w-4 ${isJoining ? 'animate-spin' : ''}`}
               />
-              <span>{isJoining ? 'Rejoining...' : 'Rejoin Meeting'}</span>
+              <span>{isJoining ? 'Rejoining...' : 'Rejoin'}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => navigate('/')}
-              className="inline-flex min-h-[50px] cursor-pointer items-center gap-3 border border-[var(--rule-strong)] bg-[var(--bg)] px-6 font-ui text-sm font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
+              onClick={goHome}
+              className="btn-hanko inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2.5 border border-[var(--rule-strong)] bg-transparent px-6 font-ui text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)] sm:w-auto"
             >
-              <span>Return to Hub</span>
-              <ArrowRight className="h-4 w-4" />
+              <span>Back to meetings</span>
+              <ArrowRight className="btn-hanko-arrow h-4 w-4" />
             </button>
           </div>
 
-          <div className="mt-10 border border-[var(--rule)] bg-[var(--s1)] p-6">
-            <div className="mb-4 flex items-center justify-between border-b border-[var(--rule)] pb-3">
-              <span className="lbl text-xs text-[var(--ink)]">
-                Your Minutes Notes
-              </span>
+          <div className="mt-8 bg-[var(--s1)] p-4 sm:mt-10 sm:p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
               <button
                 type="button"
                 onClick={handleCopyMinutes}
-                className="flex cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
+                className="btn-hanko flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
               >
                 {copiedMinutes ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--ok)]" />
+                  <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
                 ) : (
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
                 )}
-                <span>{copiedMinutes ? 'Copied' : 'Copy Markdown'}</span>
+                <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
-            <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-[var(--ink)]">
+            <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--ink)]">
               {minutesText}
             </pre>
           </div>
         </div>
 
-        <div className="border-t border-[var(--rule)] pt-4 text-xs text-[var(--ink2)]">
-          &copy; {new Date().getFullYear()} Kizuna
-        </div>
+        <div className="h-4" />
       </div>
     );
   }
 
   // ----------------------------------------------------
-  // STATE 4: MEETING ENDED SUMMARY
+  // STATE 4: REMOVED BY HOST (NO REJOIN)
+  // ----------------------------------------------------
+  if (lifecycleState === 'REMOVED') {
+    return (
+      <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
+        <RoomHeader onBack={goHome} />
+
+        <div className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
+          <h1 className="font-display text-[clamp(30px,8vw,56px)] leading-[0.98] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+            You were removed from {meeting?.title || 'the meeting'}
+          </h1>
+          <p className="mt-3 text-sm text-[var(--ink2)]">
+            The host removed you from this meeting. You cannot rejoin it.
+          </p>
+
+          <div className="mt-8 bg-[var(--s1)] p-4 sm:p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
+              <button
+                type="button"
+                onClick={handleCopyMinutes}
+                className="btn-hanko flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
+              >
+                {copiedMinutes ? (
+                  <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                )}
+                <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+            <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--ink)]">
+              {minutesText}
+            </pre>
+          </div>
+
+          <div className="mt-7 sm:mt-8">
+            <button
+              type="button"
+              onClick={goHome}
+              className="btn-hanko inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-3 bg-[var(--red)] px-6 font-ui text-sm font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] sm:w-auto"
+            >
+              <span>Back to meetings</span>
+              <ArrowRight className="btn-hanko-arrow h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="h-4" />
+      </div>
+    );
+  }
+
+  // ----------------------------------------------------
+  // STATE 5: MEETING ENDED SUMMARY
   // ----------------------------------------------------
   return (
-    <div className="flex min-h-screen flex-col justify-between bg-[var(--bg)] p-[var(--m)] text-[var(--ink)]">
-      <div className="flex items-center justify-between border-b border-[var(--rule)] pb-4">
-        <div className="flex items-baseline gap-3">
-          <span className="font-display text-2xl font-bold text-[var(--ink)]">
-            Kizuna
-          </span>
-          <span className="font-jp text-base font-bold text-[var(--red)]">絆</span>
-          <span className="lbl ml-4 text-[var(--ink2)]">Meeting Archived</span>
-        </div>
-        <ThemeToggle />
-      </div>
+    <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
+      <RoomHeader onBack={goHome} />
 
-      <div className="mx-auto my-auto w-full max-w-3xl py-12">
-        <span className="lbl mb-3 block text-[var(--red-text)]">
-          03 / CONCLUDED
-        </span>
-        <h1 className="font-display text-[clamp(36px,4.5vw,64px)] font-semibold leading-[0.95] tracking-[-0.03em] text-[var(--ink)]">
-          {meeting?.title || 'Meeting'} Ended
+      <div className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
+        <h1 className="font-display text-[clamp(30px,8vw,56px)] leading-[0.98] font-semibold tracking-[-0.02em] text-[var(--ink)]">
+          {meeting?.title || 'Meeting'} ended
         </h1>
-        <p className="mt-4 text-[15px] text-[var(--ink2)]">
-          The host has concluded this meeting for all participants.
+        <p className="mt-3 text-sm text-[var(--ink2)]">
+          This meeting has ended.
         </p>
 
-        <div className="mt-8 border border-[var(--rule)] bg-[var(--s1)] p-6">
-          <div className="mb-4 flex items-center justify-between border-b border-[var(--rule)] pb-3">
-            <span className="lbl text-xs text-[var(--ink)]">
-              Finalized Minutes Record
-            </span>
+        <div className="mt-8 bg-[var(--s1)] p-4 sm:p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
             <button
               type="button"
               onClick={handleCopyMinutes}
-              className="flex cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
+              className="btn-hanko flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
             >
               {copiedMinutes ? (
-                <Check className="h-3.5 w-3.5 text-[var(--ok)]" />
+                <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
               ) : (
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
               )}
-              <span>{copiedMinutes ? 'Copied' : 'Copy Markdown'}</span>
+              <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
-          <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-[var(--ink)]">
+          <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--ink)]">
             {minutesText}
           </pre>
         </div>
 
-        <div className="mt-8 flex justify-end">
+        <div className="mt-7 sm:mt-8">
           <button
             type="button"
-            onClick={() => navigate('/')}
-            className="group flex min-h-[50px] cursor-pointer items-center justify-between gap-4 bg-[var(--red)] px-6 font-ui text-sm font-bold text-white transition-colors hover:bg-[var(--red-hover)]"
+            onClick={goHome}
+            className="btn-hanko inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-3 bg-[var(--red)] px-6 font-ui text-sm font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] sm:w-auto"
           >
-            <span>Return to Hub</span>
-            <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" />
+            <span>Back to meetings</span>
+            <ArrowRight className="btn-hanko-arrow h-4 w-4" />
           </button>
         </div>
       </div>
 
-      <div className="border-t border-[var(--rule)] pt-4 text-xs text-[var(--ink2)]">
-        &copy; {new Date().getFullYear()} Kizuna
-      </div>
+      <div className="h-4" />
     </div>
   );
 }

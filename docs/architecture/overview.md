@@ -52,6 +52,7 @@ Kizuna is built around modular, independently deployable backend microservices, 
   - Manages `meetings` and `participants` tables in PostgreSQL.
 - **External Dependencies**:
   - PostgreSQL database.
+  - Redis (Control Event publishing & revocation state per ADR 0005).
   - LiveKit Cloud REST API & WebRTC token signer.
 
 ### Realtime Service (`services/realtime`) — Port 8082

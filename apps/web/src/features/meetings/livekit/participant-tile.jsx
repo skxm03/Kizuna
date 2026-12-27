@@ -48,17 +48,14 @@ export function ParticipantTile({
           }`}
         />
       ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[var(--ink2)]">
+        <div className="flex h-full w-full items-center justify-center text-[var(--ink2)]">
           <div
-            className={`flex items-center justify-center border border-[var(--rule)] bg-[var(--s2)] font-ui font-bold text-[var(--ink)] ${
+            className={`flex items-center justify-center bg-[var(--s2)] font-ui font-semibold text-[var(--ink)] ${
               compact ? 'h-10 w-10 text-base' : 'h-16 w-16 text-2xl'
             }`}
           >
             {initial}
           </div>
-          {!compact && (
-            <span className="lbl text-[10px] text-[var(--ink2)]">Camera Off</span>
-          )}
         </div>
       )}
 
@@ -88,7 +85,7 @@ export function ParticipantTile({
           <button
             type="button"
             onClick={() => onTogglePin(participant.identity)}
-            className={`flex h-7 w-7 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-opacity ${
+            className={`hidden h-7 w-7 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-opacity [@media(hover:hover)_and_(pointer:fine)]:flex ${
               isPinned
                 ? 'bg-[var(--red)] text-white opacity-100'
                 : 'bg-[var(--bg)]/90 text-[var(--ink)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
@@ -107,23 +104,15 @@ export function ParticipantTile({
         )}
       </div>
 
-      {/* Bottom-left identity & mute badge */}
-      <div className="absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)]/90 px-2 py-1 font-ui text-[11px] font-medium text-[var(--ink)]">
+      {/* Bottom-left identity & mute status */}
+      <div className="absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] items-center gap-1.5 bg-[var(--bg)]/90 px-2.5 py-1 font-ui text-xs font-medium text-[var(--ink)]">
         <span className="truncate">
           {displayName}
           {participant.isLocal ? ' (You)' : ''}
         </span>
 
         {role === 'host' && (
-          <span className="shrink-0 bg-[var(--red)] px-1.5 py-0.5 text-[9px] font-bold tracking-[0.14em] uppercase text-white">
-            Host
-          </span>
-        )}
-
-        {role === 'guest' && !compact && (
-          <span className="shrink-0 bg-[var(--s2)] px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.14em] uppercase text-[var(--ink2)]">
-            Guest
-          </span>
+          <span className="shrink-0 text-[var(--red-text)]">Host</span>
         )}
 
         {isMicMuted && (

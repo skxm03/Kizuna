@@ -2,12 +2,11 @@ export const DESKTOP_PAGE_SIZE = 12;
 export const MOBILE_PAGE_SIZE = 4;
 
 /**
- * Classifies a participant identity into its Kizuna domain role.
+ * Classifies an authenticated participant identity into its Kizuna domain role (ADR 0004).
  */
 export function resolveParticipantRole(identity, hostId) {
   if (!identity) return 'attendee';
   if (hostId && identity === hostId) return 'host';
-  if (identity.startsWith('guest-')) return 'guest';
   return 'attendee';
 }
 
@@ -139,4 +138,79 @@ export function orderFilmstripTracks(tracks, spotlightIdentity) {
       if (spokeDiff !== 0) return spokeDiff;
       return Number(Boolean(pb.isCameraEnabled)) - Number(Boolean(pa.isCameraEnabled));
     });
+}
+
+/**
+ * Stable identifier for a published screen-share track reference.
+ */
+export function getScreenShareKey(trackRef) {
+  if (!trackRef?.participant) return '';
+  const sid = trackRef.publication?.trackSid || trackRef.source || 'screen_share';
+  return `${trackRef.participant.identity}:${sid}`;
+}
+
+/**
+ * Picks which active screen share to show on the Presentation stage:
+ * 1. Participant's explicit selection (if still active)
+ * 2. Newest incoming screen share (if still active)
+ * 3. First active screen share
+ */
+export function resolveActiveScreenShare({
+  screenShares,
+  selectedShareKey,
+  newestShareKey,
+}) {
+  if (!screenShares || screenShares.length === 0) return null;
+
+  if (selectedShareKey) {
+    const selected = screenShares.find((s) => getScreenShareKey(s) === selectedShareKey);
+    if (selected) return selected;
+  }
+
+  if (newestShareKey) {
+    const newest = screenShares.find((s) => getScreenShareKey(s) === newestShareKey);
+    if (newest) return newest;
+  }
+
+  return screenShares[0];
+}
+
+/**
+ * Maps screen-capture / LiveKit publish errors to user-facing copy.
+ * Returns null when the user simply dismissed the browser picker (no error toast).
+ */
+export function classifyScreenShareError(err) {
+  if (!err) return 'Unable to start screen sharing. Please try again.';
+
+  const name = err.name || '';
+  const msg = err.message || '';
+
+  if (name === 'DeviceUnsupportedError' || /getDisplayMedia not supported/i.test(msg)) {
+    return 'Screen sharing is not supported in this browser.';
+  }
+
+  if (name === 'AbortError') {
+    return null;
+  }
+
+  if (name === 'NotAllowedError') {
+    if (/by system|permissions? policy|disallowed/i.test(msg)) {
+      return 'Screen sharing is blocked by system permissions. Enable Screen Recording in your OS privacy settings.';
+    }
+    // Standard browser picker dismissal
+    return null;
+  }
+
+  if (err.status === 403 || /permission|insufficient|forbidden/i.test(msg)) {
+    return 'Screen sharing is currently restricted by the host.';
+  }
+
+  return 'Could not start screen sharing. Check browser permissions and try again.';
+}
+
+/**
+ * Feature-detects browser screen capture support (hides Share on iOS Safari / insecure HTTP).
+ */
+export function canBrowserShareScreen(nav = typeof navigator !== 'undefined' ? navigator : undefined) {
+  return Boolean(nav?.mediaDevices && typeof nav.mediaDevices.getDisplayMedia === 'function');
 }

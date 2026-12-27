@@ -28,7 +28,11 @@ func NewDB(ctx context.Context, dsn string) (*DB, error) {
 	config.MaxConns = 25
 	config.MinConns = 2
 	config.MaxConnLifetime = time.Hour
+	config.MaxConnLifetimeJitter = 5 * time.Minute
 	config.MaxConnIdleTime = 30 * time.Minute
+	config.HealthCheckPeriod = 30 * time.Second
+	config.PingTimeout = 2 * time.Second
+	config.ConnConfig.ConnectTimeout = 5 * time.Second
 
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -63,11 +67,27 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 		host_id UUID NOT NULL,
 		room_name VARCHAR(255) NOT NULL UNIQUE,
 		status VARCHAR(50) NOT NULL DEFAULT 'scheduled',
+		allow_screen_share BOOLEAN NOT NULL DEFAULT TRUE,
+		empty_since TIMESTAMPTZ,
 		started_at TIMESTAMPTZ,
 		ended_at TIMESTAMPTZ,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	);
+
+	ALTER TABLE meetings
+		ADD COLUMN IF NOT EXISTS allow_screen_share BOOLEAN NOT NULL DEFAULT TRUE;
+
+	ALTER TABLE meetings
+		ADD COLUMN IF NOT EXISTS empty_since TIMESTAMPTZ;
+
+	CREATE INDEX IF NOT EXISTS idx_meetings_active_empty_since
+		ON meetings (empty_since)
+		WHERE status = 'active' AND empty_since IS NOT NULL;
+
+	CREATE INDEX IF NOT EXISTS idx_meetings_scheduled_created_at
+		ON meetings (created_at)
+		WHERE status = 'scheduled';
 
 	CREATE TABLE IF NOT EXISTS participants (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -77,6 +97,34 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 		joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 		left_at TIMESTAMPTZ
 	);
+
+	CREATE INDEX IF NOT EXISTS idx_participants_meeting_user_open
+		ON participants (meeting_id, user_id)
+		WHERE left_at IS NULL;
+
+	CREATE INDEX IF NOT EXISTS idx_participants_user_id
+		ON participants (user_id);
+
+	CREATE INDEX IF NOT EXISTS idx_meetings_host_created_at
+		ON meetings (host_id, created_at DESC);
+
+	CREATE TABLE IF NOT EXISTS meeting_removals (
+		meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+		user_id UUID NOT NULL,
+		removed_by UUID NOT NULL,
+		removed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		PRIMARY KEY (meeting_id, user_id)
+	);
+
+	CREATE TABLE IF NOT EXISTS webhook_events (
+		event_id VARCHAR(255) PRIMARY KEY,
+		event_type VARCHAR(100) NOT NULL,
+		room_name VARCHAR(255) NOT NULL DEFAULT '',
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_webhook_events_created_at
+		ON webhook_events (created_at);
 	`
 	_, err := db.Pool.Exec(ctx, schema)
 	return err

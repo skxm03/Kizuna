@@ -5,32 +5,47 @@ import {
   useParticipants,
 } from '@livekit/components-react';
 import { supportsAudioOutputSelection } from 'livekit-client';
+import { AnimatedCheck } from '@/components/ui/enso-loader';
 import {
   Check,
   ChevronUp,
+  Copy,
   FileText,
   LayoutGrid,
   LogOut,
   MessageSquare,
   Mic,
   MicOff,
+  MonitorOff,
+  MonitorUp,
+  MoreHorizontal,
   RectangleHorizontal,
   ShieldAlert,
   Users,
   Video,
   VideoOff,
   Volume2,
+  X,
 } from 'lucide-react';
+import { canBrowserShareScreen, classifyScreenShareError } from './stage-layout';
+
+const SCREEN_SHARE_CAPTURE_OPTIONS = {
+  audio: true,
+  systemAudio: 'include',
+  selfBrowserSurface: 'exclude',
+  surfaceSwitching: 'include',
+  contentHint: 'detail',
+};
 
 function DevicePopover({ title, devices, activeDeviceId, onSelect, onClose }) {
   return (
     <div
       role="menu"
       aria-label={title}
-      className="absolute bottom-full left-0 z-30 mb-2 w-64 border border-[var(--rule-strong)] bg-[var(--bg)]"
+      className="kizuna-popover absolute bottom-full left-0 z-30 mb-2 w-64 border border-[var(--rule-strong)] bg-[var(--bg)]"
     >
       <div className="border-b border-[var(--rule)] px-3 py-2">
-        <span className="lbl text-[10px] text-[var(--ink2)]">{title}</span>
+        <span className="text-xs font-medium text-[var(--ink2)]">{title}</span>
       </div>
       <div className="max-h-52 overflow-y-auto py-1">
         {devices.length === 0 ? (
@@ -92,24 +107,32 @@ function useElapsedClock(startedAt) {
 }
 
 /**
- * Unified Google Meet-style bottom dock:
- * Left: elapsed clock & peer count
- * Center: Mic/Cam/Speaker controls, Grid/Speaker layout toggle, Leave, Host End-for-All
- * Right: People, Chat, and Minutes drawer toggles
+ * Responsive bottom meeting dock:
+ * - Mobile (<md): clean 5-button thumb dock (Mic, Cam, Panel, More bottom sheet, Leave)
+ * - Desktop (md+): full dock with elapsed timer, split device menus, layout toggle, Leave, Host End, People/Chat/Notes
  */
 export function MeetingControls({
   startedAt,
   isHost,
+  canShareScreen = true,
+  isPresenting = false,
+  unreadChatCount = 0,
   layoutMode,
   onToggleLayout,
   activeDrawerTab,
   onToggleDrawerTab,
+  onCopyLink,
+  copiedLink,
   onLeave,
   onRequestEndForAll,
   onMediaStateChange,
 }) {
-  const { localParticipant, isMicrophoneEnabled, isCameraEnabled } =
-    useLocalParticipant();
+  const {
+    localParticipant,
+    isMicrophoneEnabled,
+    isCameraEnabled,
+    isScreenShareEnabled,
+  } = useLocalParticipant();
   const participants = useParticipants();
   const elapsed = useElapsedClock(startedAt);
 
@@ -118,12 +141,22 @@ export function MeetingControls({
   const speakerSelect = useMediaDeviceSelect({ kind: 'audiooutput' });
 
   const [openMenu, setOpenMenu] = useState(null); // 'mic' | 'cam' | 'speaker' | null
+  const [showMoreSheet, setShowMoreSheet] = useState(false);
   const [deviceError, setDeviceError] = useState('');
-  const [pendingToggle, setPendingToggle] = useState(null); // 'mic' | 'cam' | null
+  const [pendingToggle, setPendingToggle] = useState(null); // 'mic' | 'cam' | 'screen' | null
   const controlsRef = useRef(null);
 
   const showSpeakerSelect =
     supportsAudioOutputSelection() && speakerSelect.devices.length > 0;
+  const screenShareSupported = canBrowserShareScreen();
+  const screenShareAllowed = isHost || canShareScreen;
+
+  // If host disables participant screen sharing mid-meeting, immediately stop active non-host share
+  useEffect(() => {
+    if (!screenShareAllowed && isScreenShareEnabled) {
+      localParticipant.setScreenShareEnabled(false).catch(() => {});
+    }
+  }, [screenShareAllowed, isScreenShareEnabled, localParticipant]);
 
   useEffect(() => {
     if (!openMenu) return undefined;
@@ -142,6 +175,15 @@ export function MeetingControls({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [openMenu]);
+
+  useEffect(() => {
+    if (!showMoreSheet) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setShowMoreSheet(false);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [showMoreSheet]);
 
   const handleToggleMic = async () => {
     setDeviceError('');
@@ -171,6 +213,29 @@ export function MeetingControls({
     }
   };
 
+  const handleToggleScreenShare = async () => {
+    if (!screenShareSupported) return;
+    if (!isScreenShareEnabled && !screenShareAllowed) {
+      setDeviceError('Screen sharing is restricted by the host.');
+      return;
+    }
+
+    setDeviceError('');
+    setPendingToggle('screen');
+    const next = !isScreenShareEnabled;
+    try {
+      await localParticipant.setScreenShareEnabled(
+        next,
+        next ? SCREEN_SHARE_CAPTURE_OPTIONS : undefined
+      );
+    } catch (err) {
+      const msg = classifyScreenShareError(err);
+      if (msg) setDeviceError(msg);
+    } finally {
+      setPendingToggle(null);
+    }
+  };
+
   const handleSelectDevice = async (setter, deviceId, label, patchKey) => {
     setDeviceError('');
     try {
@@ -189,249 +254,585 @@ export function MeetingControls({
     }`;
 
   return (
-    <footer
-      ref={controlsRef}
-      className="shrink-0 border-t border-[var(--rule)] bg-[var(--bg)] px-3 py-2.5 md:px-6"
-    >
-      {deviceError && (
-        <div className="mb-2 text-center text-xs text-[var(--red-text)]">
-          {deviceError}
-        </div>
-      )}
+    <>
+      <footer
+        ref={controlsRef}
+        className="shrink-0 border-t border-[var(--rule)] bg-[var(--bg)] px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:px-6"
+      >
+        {deviceError && (
+          <div className="mb-2 text-center text-xs text-[var(--red-text)]">
+            {deviceError}
+          </div>
+        )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {/* Left: Meeting timer */}
-        <div className="hidden min-w-[110px] items-center gap-2 font-mono text-xs text-[var(--ink2)] lg:flex">
-          <span className="text-[var(--ink)]">{elapsed}</span>
-          <span>&bull;</span>
-          <span>
-            {participants.length} {participants.length === 1 ? 'person' : 'people'}
-          </span>
-        </div>
-
-        {/* Center: Primary media, layout, and departure controls */}
-        <div className="flex flex-1 flex-wrap items-center justify-center gap-2 md:gap-2.5">
-          {/* Mic split control */}
-          <div className="relative flex items-center">
-            <button
-              type="button"
-              disabled={pendingToggle === 'mic'}
-              onClick={handleToggleMic}
-              className={`flex h-10 w-10 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
-                isMicrophoneEnabled
-                  ? 'bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--s1)]'
-                  : 'bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
-              }`}
-              title={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
-              aria-label={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
-            >
-              {isMicrophoneEnabled ? (
-                <Mic className="h-4 w-4" />
-              ) : (
-                <MicOff className="h-4 w-4" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'mic' ? null : 'mic'))}
-              className="flex h-10 w-6 cursor-pointer items-center justify-center border border-l-0 border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)]"
-              title="Select microphone"
-              aria-label="Select microphone"
-              aria-expanded={openMenu === 'mic'}
-            >
-              <ChevronUp className="h-3.5 w-3.5" />
-            </button>
-            {openMenu === 'mic' && (
-              <DevicePopover
-                title="Microphone"
-                devices={micSelect.devices}
-                activeDeviceId={micSelect.activeDeviceId}
-                onSelect={(id) =>
-                  handleSelectDevice(
-                    micSelect.setActiveMediaDevice,
-                    id,
-                    'microphone',
-                    'audioDeviceId'
-                  )
-                }
-                onClose={() => setOpenMenu(null)}
-              />
+        {/* MOBILE (<md): Clean 5-button thumb dock */}
+        <div className="mx-auto flex max-w-md items-center justify-between gap-2 md:hidden">
+          <button
+            type="button"
+            disabled={pendingToggle === 'mic'}
+            onClick={handleToggleMic}
+            className={`flex h-12 w-12 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
+              isMicrophoneEnabled
+                ? 'bg-[var(--bg)] text-[var(--ink)]'
+                : 'border-[var(--red)] bg-[var(--red)] text-white'
+            }`}
+            aria-label={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
+          >
+            {isMicrophoneEnabled ? (
+              <Mic className="h-5 w-5" />
+            ) : (
+              <MicOff className="h-5 w-5" />
             )}
+          </button>
+
+          <button
+            type="button"
+            disabled={pendingToggle === 'cam'}
+            onClick={handleToggleCam}
+            className={`flex h-12 w-12 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
+              isCameraEnabled
+                ? 'bg-[var(--bg)] text-[var(--ink)]'
+                : 'border-[var(--red)] bg-[var(--red)] text-white'
+            }`}
+            aria-label={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+          >
+            {isCameraEnabled ? (
+              <Video className="h-5 w-5" />
+            ) : (
+              <VideoOff className="h-5 w-5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onToggleDrawerTab(
+                activeDrawerTab || (unreadChatCount > 0 ? 'chat' : 'people')
+              )
+            }
+            className={`relative flex h-12 min-w-[56px] cursor-pointer items-center justify-center gap-1.5 border px-3 text-xs font-semibold transition-colors ${
+              activeDrawerTab
+                ? 'border-[var(--red)] bg-[var(--red)] text-white'
+                : 'border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)]'
+            }`}
+            aria-label="Open participants, chat, and notes"
+            aria-pressed={Boolean(activeDrawerTab)}
+          >
+            <Users className="h-5 w-5" />
+            <span className="tabular-nums">{participants.length}</span>
+            {unreadChatCount > 0 && activeDrawerTab !== 'chat' && (
+              <span
+                aria-label={`${unreadChatCount} unread chat messages`}
+                className="absolute -top-1.5 -right-1.5 bg-[var(--red)] px-1 text-[10px] font-bold tabular-nums text-white"
+              >
+                {unreadChatCount > 99 ? '99+' : unreadChatCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMoreSheet(true)}
+            className="flex h-12 w-12 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
+            aria-label="More meeting options"
+            aria-expanded={showMoreSheet}
+          >
+            <MoreHorizontal className="h-5 w-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onLeave}
+            className="flex h-12 cursor-pointer items-center justify-center gap-1.5 bg-[var(--red)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]"
+            aria-label="Leave meeting"
+          >
+            <LogOut className="h-4 w-4" />
+            <span>Leave</span>
+          </button>
+        </div>
+
+        {/* DESKTOP (md+): Full dock */}
+        <div className="hidden items-center justify-between gap-2 md:flex">
+          {/* Left: Meeting timer */}
+          <div className="hidden min-w-[110px] items-center gap-2 text-xs tabular-nums text-[var(--ink2)] lg:flex">
+            <span className="text-[var(--ink)]">{elapsed}</span>
+            <span>&bull;</span>
+            <span>
+              {participants.length} {participants.length === 1 ? 'person' : 'people'}
+            </span>
           </div>
 
-          {/* Camera split control */}
-          <div className="relative flex items-center">
-            <button
-              type="button"
-              disabled={pendingToggle === 'cam'}
-              onClick={handleToggleCam}
-              className={`flex h-10 w-10 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
-                isCameraEnabled
-                  ? 'bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--s1)]'
-                  : 'bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
-              }`}
-              title={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
-              aria-label={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
-            >
-              {isCameraEnabled ? (
-                <Video className="h-4 w-4" />
-              ) : (
-                <VideoOff className="h-4 w-4" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'cam' ? null : 'cam'))}
-              className="flex h-10 w-6 cursor-pointer items-center justify-center border border-l-0 border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)]"
-              title="Select camera"
-              aria-label="Select camera"
-              aria-expanded={openMenu === 'cam'}
-            >
-              <ChevronUp className="h-3.5 w-3.5" />
-            </button>
-            {openMenu === 'cam' && (
-              <DevicePopover
-                title="Camera"
-                devices={camSelect.devices}
-                activeDeviceId={camSelect.activeDeviceId}
-                onSelect={(id) =>
-                  handleSelectDevice(
-                    camSelect.setActiveMediaDevice,
-                    id,
-                    'camera',
-                    'videoDeviceId'
-                  )
-                }
-                onClose={() => setOpenMenu(null)}
-              />
-            )}
-          </div>
-
-          {/* Speaker selector (only where setSinkId is supported) */}
-          {showSpeakerSelect && (
+          {/* Center: Primary media, layout, and departure controls */}
+          <div className="flex flex-1 flex-wrap items-center justify-center gap-2.5">
+            {/* Mic split control */}
             <div className="relative flex items-center">
               <button
                 type="button"
-                onClick={() =>
-                  setOpenMenu((m) => (m === 'speaker' ? null : 'speaker'))
-                }
-                className="flex h-10 cursor-pointer items-center gap-1 border border-[var(--rule-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
-                title="Select speaker"
-                aria-label="Select speaker"
-                aria-expanded={openMenu === 'speaker'}
+                disabled={pendingToggle === 'mic'}
+                onClick={handleToggleMic}
+                className={`flex h-10 w-10 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
+                  isMicrophoneEnabled
+                    ? 'bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--s1)]'
+                    : 'bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
+                }`}
+                title={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
+                aria-label={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
               >
-                <Volume2 className="h-4 w-4" />
-                <ChevronUp className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                {isMicrophoneEnabled ? (
+                  <Mic className="h-4 w-4" />
+                ) : (
+                  <MicOff className="h-4 w-4" />
+                )}
               </button>
-              {openMenu === 'speaker' && (
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'mic' ? null : 'mic'))}
+                className="flex h-10 w-6 cursor-pointer items-center justify-center border border-l-0 border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)]"
+                title="Select microphone"
+                aria-label="Select microphone"
+                aria-expanded={openMenu === 'mic'}
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+              {openMenu === 'mic' && (
                 <DevicePopover
-                  title="Speaker"
-                  devices={speakerSelect.devices}
-                  activeDeviceId={speakerSelect.activeDeviceId}
+                  title="Microphone"
+                  devices={micSelect.devices}
+                  activeDeviceId={micSelect.activeDeviceId}
                   onSelect={(id) =>
                     handleSelectDevice(
-                      speakerSelect.setActiveMediaDevice,
+                      micSelect.setActiveMediaDevice,
                       id,
-                      'speaker',
-                      'audioOutputId'
+                      'microphone',
+                      'audioDeviceId'
                     )
                   }
                   onClose={() => setOpenMenu(null)}
                 />
               )}
             </div>
-          )}
 
-          {/* Layout mode toggle (Grid <-> Speaker Spotlight) */}
-          <button
-            type="button"
-            onClick={onToggleLayout}
-            className="flex h-10 cursor-pointer items-center gap-1.5 border border-[var(--rule-strong)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
-            title={
-              layoutMode === 'grid'
-                ? 'Switch to active-speaker layout'
-                : 'Switch to participant grid'
-            }
-          >
-            {layoutMode === 'grid' ? (
-              <>
-                <RectangleHorizontal className="h-4 w-4" />
-                <span className="hidden sm:inline">Speaker</span>
-              </>
-            ) : (
-              <>
-                <LayoutGrid className="h-4 w-4" />
-                <span className="hidden sm:inline">Grid</span>
-              </>
+            {/* Camera split control */}
+            <div className="relative flex items-center">
+              <button
+                type="button"
+                disabled={pendingToggle === 'cam'}
+                onClick={handleToggleCam}
+                className={`flex h-10 w-10 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
+                  isCameraEnabled
+                    ? 'bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--s1)]'
+                    : 'bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
+                }`}
+                title={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+                aria-label={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+              >
+                {isCameraEnabled ? (
+                  <Video className="h-4 w-4" />
+                ) : (
+                  <VideoOff className="h-4 w-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'cam' ? null : 'cam'))}
+                className="flex h-10 w-6 cursor-pointer items-center justify-center border border-l-0 border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)]"
+                title="Select camera"
+                aria-label="Select camera"
+                aria-expanded={openMenu === 'cam'}
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+              {openMenu === 'cam' && (
+                <DevicePopover
+                  title="Camera"
+                  devices={camSelect.devices}
+                  activeDeviceId={camSelect.activeDeviceId}
+                  onSelect={(id) =>
+                    handleSelectDevice(
+                      camSelect.setActiveMediaDevice,
+                      id,
+                      'camera',
+                      'videoDeviceId'
+                    )
+                  }
+                  onClose={() => setOpenMenu(null)}
+                />
+              )}
+            </div>
+
+            {/* Screen Share button directly next to Camera (hidden on unsupported browsers) */}
+            {screenShareSupported && (
+              <button
+                type="button"
+                disabled={
+                  pendingToggle === 'screen' ||
+                  (!isScreenShareEnabled && !screenShareAllowed)
+                }
+                onClick={handleToggleScreenShare}
+                className={`flex h-10 cursor-pointer items-center gap-1.5 border px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  isScreenShareEnabled
+                    ? 'border-[var(--red)] bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
+                    : 'border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--s1)]'
+                }`}
+                title={
+                  !isScreenShareEnabled && !screenShareAllowed
+                    ? 'Host disabled participant screen sharing'
+                    : isScreenShareEnabled
+                      ? 'Stop sharing screen'
+                      : 'Share screen'
+                }
+                aria-label={
+                  isScreenShareEnabled ? 'Stop sharing screen' : 'Share screen'
+                }
+                aria-pressed={isScreenShareEnabled}
+              >
+                {isScreenShareEnabled ? (
+                  <>
+                    <MonitorOff className="h-4 w-4" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <>
+                    <MonitorUp className="h-4 w-4" />
+                    <span>Share</span>
+                  </>
+                )}
+              </button>
             )}
-          </button>
 
-          <div className="mx-0.5 hidden h-6 w-[1px] bg-[var(--rule)] sm:block" />
+            {/* Speaker selector */}
+            {showSpeakerSelect && (
+              <div className="relative flex items-center">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenMenu((m) => (m === 'speaker' ? null : 'speaker'))
+                  }
+                  className="flex h-10 cursor-pointer items-center gap-1 border border-[var(--rule-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
+                  title="Select speaker"
+                  aria-label="Select speaker"
+                  aria-expanded={openMenu === 'speaker'}
+                >
+                  <Volume2 className="h-4 w-4" />
+                  <ChevronUp className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                </button>
+                {openMenu === 'speaker' && (
+                  <DevicePopover
+                    title="Speaker"
+                    devices={speakerSelect.devices}
+                    activeDeviceId={speakerSelect.activeDeviceId}
+                    onSelect={(id) =>
+                      handleSelectDevice(
+                        speakerSelect.setActiveMediaDevice,
+                        id,
+                        'speaker',
+                        'audioOutputId'
+                      )
+                    }
+                    onClose={() => setOpenMenu(null)}
+                  />
+                )}
+              </div>
+            )}
 
-          {/* Leave meeting */}
-          <button
-            type="button"
-            onClick={onLeave}
-            className="flex h-10 cursor-pointer items-center gap-1.5 border border-[var(--rule-strong)] bg-[var(--s1)] px-3.5 text-xs font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
-            title="Leave meeting"
-          >
-            <LogOut className="h-4 w-4 text-[var(--ink2)]" />
-            <span>Leave</span>
-          </button>
+            {/* Layout mode toggle (hidden while Presentation stage is active) */}
+            {!isPresenting && (
+              <button
+                type="button"
+                onClick={onToggleLayout}
+                className="flex h-10 cursor-pointer items-center gap-1.5 border border-[var(--rule-strong)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
+                title={
+                  layoutMode === 'grid'
+                    ? 'Switch to active-speaker layout'
+                    : 'Switch to participant grid'
+                }
+              >
+                {layoutMode === 'grid' ? (
+                  <>
+                    <RectangleHorizontal className="h-4 w-4" />
+                    <span>Speaker</span>
+                  </>
+                ) : (
+                  <>
+                    <LayoutGrid className="h-4 w-4" />
+                    <span>Grid</span>
+                  </>
+                )}
+              </button>
+            )}
 
-          {/* Host only: End meeting for all */}
-          {isHost && (
+            {/* Leave meeting */}
             <button
               type="button"
-              onClick={onRequestEndForAll}
-              className="flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--red)] px-3.5 text-xs font-bold text-white transition-colors hover:bg-[var(--red-hover)]"
-              title="End meeting for all participants"
+              onClick={onLeave}
+              className="flex h-10 cursor-pointer items-center gap-1.5 border border-[var(--rule-strong)] bg-[var(--s1)] px-3.5 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
+              title="Leave meeting"
             >
-              <ShieldAlert className="h-4 w-4" />
-              <span className="hidden sm:inline">End for All</span>
+              <LogOut className="h-4 w-4 text-[var(--ink2)]" />
+              <span>Leave</span>
             </button>
-          )}
+
+            {/* Host only: End meeting for all */}
+            {isHost && (
+              <button
+                type="button"
+                onClick={onRequestEndForAll}
+                className="flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--red)] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)]"
+                title="End meeting for everyone"
+              >
+                <ShieldAlert className="h-4 w-4" />
+                <span>End</span>
+              </button>
+            )}
+          </div>
+
+          {/* Right: Side drawer toggles */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onToggleDrawerTab('people')}
+              className={drawerButtonClass('people')}
+              title="Participants"
+              aria-label="Toggle participants panel"
+              aria-pressed={activeDrawerTab === 'people'}
+            >
+              <Users className="h-4 w-4" />
+              <span className="text-xs tabular-nums">{participants.length}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleDrawerTab('chat')}
+              className={drawerButtonClass('chat')}
+              title="Chat"
+              aria-label="Toggle chat panel"
+              aria-pressed={activeDrawerTab === 'chat'}
+            >
+              <MessageSquare className="h-4 w-4" />
+              <span className="hidden xl:inline">Chat</span>
+              {unreadChatCount > 0 && activeDrawerTab !== 'chat' && (
+                <span className="bg-[var(--red)] px-1 text-[10px] font-bold tabular-nums text-white">
+                  {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleDrawerTab('minutes')}
+              className={drawerButtonClass('minutes')}
+              title="Notes"
+              aria-label="Toggle notes panel"
+              aria-pressed={activeDrawerTab === 'minutes'}
+            >
+              <FileText className="h-4 w-4" />
+              <span className="hidden xl:inline">Notes</span>
+            </button>
+          </div>
         </div>
+      </footer>
 
-        {/* Right: Side drawer toggles */}
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onToggleDrawerTab('people')}
-            className={drawerButtonClass('people')}
-            title="Participants"
-            aria-label="Toggle participants panel"
-            aria-pressed={activeDrawerTab === 'people'}
-          >
-            <Users className="h-4 w-4" />
-            <span className="font-mono text-[11px]">{participants.length}</span>
-          </button>
+      {/* Mobile More Bottom Sheet */}
+      {showMoreSheet && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Meeting options"
+          className="kizuna-modal-backdrop fixed inset-0 z-50 flex items-end bg-black/55 md:hidden"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowMoreSheet(false);
+          }}
+        >
+          <div className="kizuna-sheet w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-[var(--ink)]">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="font-ui text-sm font-semibold text-[var(--ink)]">
+                Options
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowMoreSheet(false)}
+                className="-mr-2 flex h-11 w-11 cursor-pointer items-center justify-center border-0 bg-transparent text-[var(--ink2)] hover:text-[var(--ink)]"
+                aria-label="Close options"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => onToggleDrawerTab('chat')}
-            className={drawerButtonClass('chat')}
-            title="Chat"
-            aria-label="Toggle chat panel"
-            aria-pressed={activeDrawerTab === 'chat'}
-          >
-            <MessageSquare className="h-4 w-4" />
-            <span className="hidden xl:inline">Chat</span>
-          </button>
+            <div className="space-y-2">
+              {screenShareSupported && (
+                <button
+                  type="button"
+                  disabled={
+                    pendingToggle === 'screen' ||
+                    (!isScreenShareEnabled && !screenShareAllowed)
+                  }
+                  onClick={() => {
+                    setShowMoreSheet(false);
+                    handleToggleScreenShare();
+                  }}
+                  className={`flex h-12 w-full cursor-pointer items-center justify-between border px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isScreenShareEnabled
+                      ? 'border-[var(--red)] bg-[var(--red)] text-white'
+                      : 'border-[var(--rule)] bg-transparent text-[var(--ink)] hover:bg-[var(--s1)]'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    {isScreenShareEnabled ? (
+                      <MonitorOff className="h-4 w-4" />
+                    ) : (
+                      <MonitorUp className="h-4 w-4 text-[var(--ink2)]" />
+                    )}
+                    <span>
+                      {isScreenShareEnabled
+                        ? 'Stop sharing screen'
+                        : !screenShareAllowed
+                          ? 'Screen sharing restricted'
+                          : 'Share screen'}
+                    </span>
+                  </span>
+                </button>
+              )}
 
-          <button
-            type="button"
-            onClick={() => onToggleDrawerTab('minutes')}
-            className={drawerButtonClass('minutes')}
-            title="Minutes"
-            aria-label="Toggle minutes panel"
-            aria-pressed={activeDrawerTab === 'minutes'}
-          >
-            <FileText className="h-4 w-4" />
-            <span className="hidden xl:inline">Minutes</span>
-          </button>
+              {!isPresenting && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleLayout();
+                    setShowMoreSheet(false);
+                  }}
+                  className="flex h-12 w-full cursor-pointer items-center justify-between border border-[var(--rule)] bg-transparent px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)]"
+                >
+                  <span className="flex items-center gap-3">
+                    {layoutMode === 'grid' ? (
+                      <RectangleHorizontal className="h-4 w-4 text-[var(--ink2)]" />
+                    ) : (
+                      <LayoutGrid className="h-4 w-4 text-[var(--ink2)]" />
+                    )}
+                    <span>
+                      {layoutMode === 'grid' ? 'Speaker view' : 'Grid view'}
+                    </span>
+                  </span>
+                </button>
+              )}
+
+              {onCopyLink && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCopyLink();
+                    setShowMoreSheet(false);
+                  }}
+                  className="flex h-12 w-full cursor-pointer items-center justify-between border border-[var(--rule)] bg-transparent px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)]"
+                >
+                  <span className="flex items-center gap-3">
+                    {copiedLink ? (
+                      <AnimatedCheck className="h-4 w-4 text-[var(--ok)]" />
+                    ) : (
+                      <Copy className="h-4 w-4 text-[var(--ink2)]" />
+                    )}
+                    <span>{copiedLink ? 'Link copied' : 'Copy invite link'}</span>
+                  </span>
+                </button>
+              )}
+
+              {/* Mobile device selectors as native full-width selects */}
+              {(micSelect.devices.length > 0 ||
+                camSelect.devices.length > 0 ||
+                showSpeakerSelect) && (
+                <div className="space-y-3 border-t border-[var(--rule)] pt-3">
+                  {micSelect.devices.length > 0 && (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-[var(--ink2)]">Microphone</span>
+                      <select
+                        value={micSelect.activeDeviceId}
+                        onChange={(e) =>
+                          handleSelectDevice(
+                            micSelect.setActiveMediaDevice,
+                            e.target.value,
+                            'microphone',
+                            'audioDeviceId'
+                          )
+                        }
+                        className="h-11 w-full border border-[var(--rule)] bg-[var(--bg)] px-3 font-ui text-base text-[var(--ink)]"
+                      >
+                        {micSelect.devices.map((d, i) => (
+                          <option key={d.deviceId || i} value={d.deviceId}>
+                            {d.label || `Microphone ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {camSelect.devices.length > 0 && (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-[var(--ink2)]">Camera</span>
+                      <select
+                        value={camSelect.activeDeviceId}
+                        onChange={(e) =>
+                          handleSelectDevice(
+                            camSelect.setActiveMediaDevice,
+                            e.target.value,
+                            'camera',
+                            'videoDeviceId'
+                          )
+                        }
+                        className="h-11 w-full border border-[var(--rule)] bg-[var(--bg)] px-3 font-ui text-base text-[var(--ink)]"
+                      >
+                        {camSelect.devices.map((d, i) => (
+                          <option key={d.deviceId || i} value={d.deviceId}>
+                            {d.label || `Camera ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  {showSpeakerSelect && (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-[var(--ink2)]">Speaker</span>
+                      <select
+                        value={speakerSelect.activeDeviceId}
+                        onChange={(e) =>
+                          handleSelectDevice(
+                            speakerSelect.setActiveMediaDevice,
+                            e.target.value,
+                            'speaker',
+                            'audioOutputId'
+                          )
+                        }
+                        className="h-11 w-full border border-[var(--rule)] bg-[var(--bg)] px-3 font-ui text-base text-[var(--ink)]"
+                      >
+                        {speakerSelect.devices.map((d, i) => (
+                          <option key={d.deviceId || i} value={d.deviceId}>
+                            {d.label || `Speaker ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {isHost && (
+                <div className="border-t border-[var(--rule)] pt-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMoreSheet(false);
+                      onRequestEndForAll();
+                    }}
+                    className="btn-hanko flex h-12 w-full cursor-pointer items-center justify-center gap-2 bg-[var(--red)] px-4 text-sm font-semibold text-white hover:bg-[var(--red-hover)]"
+                  >
+                    <ShieldAlert className="h-4 w-4" />
+                    <span>End meeting for everyone</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
-    </footer>
+      )}
+    </>
   );
 }

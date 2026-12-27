@@ -6,26 +6,52 @@ import {
   useConnectionState,
   useRoomContext,
 } from '@livekit/components-react';
-import { ConnectionState, DisconnectReason, RoomEvent } from 'livekit-client';
+import { ConnectionState, RoomEvent } from 'livekit-client';
 import {
-  AlertCircle,
-  Check,
   Copy,
-  Radio,
+  MicOff,
+  MonitorOff,
+  MonitorUp,
   RefreshCw,
-  ShieldAlert,
   UserMinus,
   UserPlus,
   Volume2,
   WifiOff,
 } from 'lucide-react';
+import { apiClient } from '@/lib/api-client';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { AnimatedCheck, InkProgressBar } from '@/components/ui/enso-loader';
 import { VideoStage } from './video-stage';
 import { SideDrawer } from './side-drawer';
 import { MeetingControls } from './meeting-controls';
+import { useMeetingChat } from './use-meeting-chat';
+import { classifyDisconnectReason } from './chat-state';
+
+function useHeaderElapsed(startedAt) {
+  const [elapsed, setElapsed] = useState('00:00');
+
+  useEffect(() => {
+    const origin = startedAt ? new Date(startedAt).getTime() : Date.now();
+    const update = () => {
+      const secs = Math.max(0, Math.floor((Date.now() - origin) / 1000));
+      const h = Math.floor(secs / 3600);
+      const m = Math.floor((secs % 3600) / 60);
+      const s = secs % 60;
+      const mm = String(m).padStart(2, '0');
+      const ss = String(s).padStart(2, '0');
+      setElapsed(h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`);
+    };
+    update();
+    const id = window.setInterval(update, 1000);
+    return () => window.clearInterval(id);
+  }, [startedAt]);
+
+  return elapsed;
+}
 
 function TopHeader({ meeting, roomId, copiedLink, onCopyLink }) {
   const connectionState = useConnectionState();
+  const elapsed = useHeaderElapsed(meeting?.started_at);
 
   const isConnecting = connectionState === ConnectionState.Connecting;
   const isReconnecting =
@@ -34,37 +60,35 @@ function TopHeader({ meeting, roomId, copiedLink, onCopyLink }) {
   const isConnected = connectionState === ConnectionState.Connected;
 
   return (
-    <header className="relative shrink-0 border-b border-[var(--rule)] bg-[var(--bg)]">
-      {/* 2px scarlet progress bar per Kizuna art direction during connecting/reconnecting */}
+    <header className="relative shrink-0 border-b border-[var(--rule)] bg-[var(--bg)] pt-[env(safe-area-inset-top)]">
+      {/* 2px scarlet ink progress bar during connecting/reconnecting */}
       {(isConnecting || isReconnecting) && (
-        <div
-          aria-hidden="true"
-          className="absolute top-0 right-0 left-0 h-[2px] animate-pulse bg-[var(--red)]"
-        />
+        <InkProgressBar className="absolute top-0 right-0 left-0" />
       )}
 
-      <div className="flex h-13 items-center justify-between px-4 md:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex shrink-0 items-baseline gap-2">
-            <span className="font-display text-lg font-bold text-[var(--ink)]">
+      <div className="flex h-12 items-center justify-between gap-2 px-3 md:h-13 md:px-6">
+        <div className="flex min-w-0 items-center gap-3 md:gap-4">
+          <div className="hidden shrink-0 items-baseline gap-1.5 sm:flex">
+            <span className="font-display text-lg font-semibold text-[var(--ink)]">
               Kizuna
             </span>
             <span className="font-jp text-sm font-bold text-[var(--red)]">絆</span>
           </div>
 
-          <div className="h-4 w-[1px] shrink-0 bg-[var(--rule)]" />
-
           <button
             type="button"
             onClick={onCopyLink}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--s1)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--ink)] transition-colors hover:border-[var(--rule-strong)]"
+            className="inline-flex min-h-[40px] min-w-0 cursor-pointer items-center gap-1.5 bg-transparent px-1.5 py-1 text-xs tabular-nums text-[var(--ink)] transition-colors hover:bg-[var(--s1)] sm:min-h-0 sm:px-2 sm:text-[var(--ink2)] sm:hover:text-[var(--ink)]"
             title="Copy meeting invite link"
           >
-            <span>{meeting?.room_name || roomId}</span>
+            <span className="truncate font-medium sm:hidden">
+              {meeting?.title || meeting?.room_name || roomId}
+            </span>
+            <span className="hidden sm:inline">{meeting?.room_name || roomId}</span>
             {copiedLink ? (
-              <Check className="h-3 w-3 text-[var(--ok)]" />
+              <AnimatedCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
             ) : (
-              <Copy className="h-3 w-3 text-[var(--ink2)]" />
+              <Copy className="h-3.5 w-3.5 shrink-0 text-[var(--ink2)]" />
             )}
           </button>
 
@@ -75,27 +99,33 @@ function TopHeader({ meeting, roomId, copiedLink, onCopyLink }) {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-3">
-          {/* Connection status pill (scarlet fill for Live per art-direction.md) */}
+        <div className="flex shrink-0 items-center gap-2 sm:gap-4">
           <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-bold tracking-[0.16em] uppercase ${
+            className={`inline-flex items-center gap-1.5 text-xs font-medium ${
               isConnected
-                ? 'bg-[var(--red)] text-white'
+                ? 'text-[var(--ink)]'
                 : isReconnecting
-                  ? 'bg-[var(--s2)] text-[var(--warn)]'
-                  : 'bg-[var(--s2)] text-[var(--ink2)]'
+                  ? 'text-[var(--warn)]'
+                  : 'text-[var(--ink2)]'
             }`}
           >
-            <Radio
-              className={`h-2.5 w-2.5 ${
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
                 isConnected
-                  ? 'text-white'
+                  ? 'bg-[var(--red)]'
                   : isReconnecting
-                    ? 'animate-pulse text-[var(--warn)]'
-                    : 'animate-pulse text-[var(--red)]'
+                    ? 'bg-[var(--warn)]'
+                    : 'bg-[var(--rule-strong)]'
               }`}
             />
-            <span>
+            <span className="tabular-nums md:hidden">
+              {isConnected
+                ? elapsed
+                : isReconnecting
+                  ? 'Reconnecting'
+                  : 'Connecting'}
+            </span>
+            <span className="hidden md:inline">
               {isConnected
                 ? 'Live'
                 : isReconnecting
@@ -111,11 +141,16 @@ function TopHeader({ meeting, roomId, copiedLink, onCopyLink }) {
   );
 }
 
-function StatusBanners({ mediaFailure, onDismissMediaFailure }) {
+function StatusBanners({
+  mediaFailure,
+  onDismissMediaFailure,
+  isAutoRecovering,
+}) {
   const connectionState = useConnectionState();
   const { canPlayAudio, startAudio } = useAudioPlayback();
 
   const isReconnecting =
+    isAutoRecovering ||
     connectionState === ConnectionState.Reconnecting ||
     connectionState === ConnectionState.SignalReconnecting;
 
@@ -124,7 +159,11 @@ function StatusBanners({ mediaFailure, onDismissMediaFailure }) {
       {isReconnecting && (
         <div className="flex items-center justify-center gap-2 border-b border-[var(--rule)] bg-[var(--s2)] px-4 py-2 text-xs text-[var(--ink)]">
           <WifiOff className="h-3.5 w-3.5 text-[var(--warn)]" />
-          <span>Connection unstable. Reconnecting to media server...</span>
+          <span>
+            {isAutoRecovering
+              ? 'Reconnecting to meeting...'
+              : 'Connection unstable. Reconnecting to media server...'}
+          </span>
         </div>
       )}
 
@@ -210,7 +249,7 @@ function JoinLeaveToasts() {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className="flex items-center gap-2 border border-[var(--rule-strong)] bg-[var(--bg)]/95 px-3 py-1.5 text-xs text-[var(--ink)]"
+          className="kizuna-toast flex items-center gap-2 border border-[var(--rule-strong)] bg-[var(--bg)]/95 px-3 py-1.5 text-xs text-[var(--ink)]"
         >
           {t.kind === 'joined' ? (
             <UserPlus className="h-3.5 w-3.5 text-[var(--ok)]" />
@@ -247,42 +286,35 @@ function EndMeetingDialog({ open, onCancel, onConfirm, isEnding, error }) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="end-meeting-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="kizuna-modal-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !isEnding) onCancel();
       }}
     >
-      <div className="w-full max-w-md border border-[var(--rule-strong)] bg-[var(--bg)] p-6 text-[var(--ink)]">
-        <div className="mb-3 flex items-center gap-2 text-[var(--red)]">
-          <ShieldAlert className="h-5 w-5" />
-          <span className="lbl text-[10px] text-[var(--red-text)]">
-            Host Action
-          </span>
-        </div>
+      <div className="kizuna-modal-panel w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-[var(--ink)] sm:max-w-md sm:border sm:p-6">
         <h2
           id="end-meeting-title"
-          className="font-display text-2xl font-semibold text-[var(--ink)]"
+          className="font-ui text-xl font-semibold text-[var(--ink)]"
         >
           End meeting for everyone?
         </h2>
         <p className="mt-2 text-sm leading-relaxed text-[var(--ink2)]">
-          This will permanently close the room and disconnect all active
-          participants. Ended meetings cannot be rejoined.
+          Everyone will be disconnected and the room will close.
         </p>
 
         {error && (
-          <div className="mt-4 border border-[var(--red)] bg-[var(--red)]/10 p-3 text-xs text-[var(--red-text)]">
+          <div className="mt-4 bg-[var(--s1)] p-3 text-xs text-[var(--err)]">
             {error}
           </div>
         )}
 
-        <div className="mt-6 flex items-center justify-end gap-3 border-t border-[var(--rule)] pt-4">
+        <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
           <button
             ref={cancelBtnRef}
             type="button"
             disabled={isEnding}
             onClick={onCancel}
-            className="h-10 cursor-pointer border border-[var(--rule-strong)] bg-[var(--bg)] px-4 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--s1)] disabled:opacity-50"
+            className="h-12 w-full cursor-pointer border border-[var(--rule-strong)] bg-transparent px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)] disabled:opacity-50 sm:h-10 sm:w-auto sm:text-xs"
           >
             Cancel
           </button>
@@ -290,9 +322,86 @@ function EndMeetingDialog({ open, onCancel, onConfirm, isEnding, error }) {
             type="button"
             disabled={isEnding}
             onClick={onConfirm}
-            className="h-10 cursor-pointer bg-[var(--red)] px-5 text-xs font-bold text-white hover:bg-[var(--red-hover)] disabled:opacity-60"
+            className="btn-hanko h-12 w-full cursor-pointer bg-[var(--red)] px-5 text-sm font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] disabled:opacity-60 sm:h-10 sm:w-auto sm:text-xs"
           >
-            {isEnding ? 'Ending...' : 'End for All'}
+            {isEnding ? 'Ending...' : 'End meeting'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RemoveParticipantDialog({
+  participant,
+  onCancel,
+  onConfirm,
+  isRemoving,
+  error,
+}) {
+  const cancelBtnRef = useRef(null);
+  const open = Boolean(participant);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    cancelBtnRef.current?.focus();
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !isRemoving) onCancel();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, isRemoving, onCancel]);
+
+  if (!open) return null;
+
+  const displayName =
+    participant.name || participant.identity || 'this participant';
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="remove-participant-title"
+      className="kizuna-modal-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !isRemoving) onCancel();
+      }}
+    >
+      <div className="kizuna-modal-panel w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-[var(--ink)] sm:max-w-md sm:border sm:p-6">
+        <h2
+          id="remove-participant-title"
+          className="font-ui text-xl font-semibold text-[var(--ink)]"
+        >
+          Remove {displayName}?
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-[var(--ink2)]">
+          They will be disconnected immediately and won&apos;t be able to rejoin
+          this meeting.
+        </p>
+
+        {error && (
+          <div className="mt-4 bg-[var(--s1)] p-3 text-xs text-[var(--err)]">
+            {error}
+          </div>
+        )}
+
+        <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
+          <button
+            ref={cancelBtnRef}
+            type="button"
+            disabled={isRemoving}
+            onClick={onCancel}
+            className="h-12 w-full cursor-pointer border border-[var(--rule-strong)] bg-transparent px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)] disabled:opacity-50 sm:h-10 sm:w-auto sm:text-xs"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={isRemoving}
+            onClick={onConfirm}
+            className="btn-hanko h-12 w-full cursor-pointer bg-[var(--red)] px-5 text-sm font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] disabled:opacity-60 sm:h-10 sm:w-auto sm:text-xs"
+          >
+            {isRemoving ? 'Removing...' : 'Remove'}
           </button>
         </div>
       </div>
@@ -301,31 +410,127 @@ function EndMeetingDialog({ open, onCancel, onConfirm, isEnding, error }) {
 }
 
 /**
+ * Safety net for double LiveKit + WebSocket dropouts during EndMeeting or policy changes:
+ * when LiveKit finishes reconnecting, verifies authoritative meeting status from services/meeting.
+ */
+function RoomReconnectGuard({
+  roomId,
+  onConnected,
+  onRoomEnded,
+  onRemoved,
+  onPolicySync,
+}) {
+  const room = useRoomContext();
+  const onConnectedRef = useRef(onConnected);
+  const onRoomEndedRef = useRef(onRoomEnded);
+  const onRemovedRef = useRef(onRemoved);
+  const onPolicySyncRef = useRef(onPolicySync);
+
+  useEffect(() => {
+    onConnectedRef.current = onConnected;
+    onRoomEndedRef.current = onRoomEnded;
+    onRemovedRef.current = onRemoved;
+    onPolicySyncRef.current = onPolicySync;
+  }, [onConnected, onRoomEnded, onRemoved, onPolicySync]);
+
+  useEffect(() => {
+    if (!room || !roomId) return undefined;
+
+    const handleConnected = () => {
+      onConnectedRef.current?.();
+    };
+
+    const handleReconnected = async () => {
+      onConnectedRef.current?.();
+      try {
+        const res = await apiClient.get(
+          `/api/v1/meetings/${encodeURIComponent(roomId)}`
+        );
+        const latest = res.data?.meeting;
+        if (!latest) return;
+        if (latest.status === 'ended') {
+          onRoomEndedRef.current?.();
+          return;
+        }
+        if (typeof latest.allow_screen_share === 'boolean') {
+          onPolicySyncRef.current?.(latest.allow_screen_share);
+        }
+      } catch (err) {
+        if (
+          err?.response?.status === 403 &&
+          err?.response?.data?.code === 'participant_removed'
+        ) {
+          onRemovedRef.current?.();
+        }
+      }
+    };
+
+    room.on(RoomEvent.Connected, handleConnected);
+    room.on(RoomEvent.Reconnected, handleReconnected);
+    return () => {
+      room.off(RoomEvent.Connected, handleConnected);
+      room.off(RoomEvent.Reconnected, handleReconnected);
+    };
+  }, [room, roomId]);
+
+  return null;
+}
+
+function ControlNoticeToasts({ notices }) {
+  if (!notices || notices.length === 0) return null;
+
+  return (
+    <div
+      aria-live="polite"
+      className="pointer-events-none absolute top-3 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5"
+    >
+      {notices.map((n) => (
+        <div
+          key={n.id}
+          className="kizuna-toast flex items-center gap-2 border border-[var(--rule-strong)] bg-[var(--bg)]/95 px-3.5 py-2 text-xs font-medium text-[var(--ink)]"
+        >
+          {n.kind === 'muted' ? (
+            <MicOff className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
+          ) : n.kind === 'policy_enabled' ? (
+            <MonitorUp className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+          ) : (
+            <MonitorOff className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
+          )}
+          <span>{n.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Single LiveKit seam wrapping the entire active meeting workspace:
  * Top Header, Status Banners, Responsive Video Stage (Grid + Speaker),
  * Collapsible Side Drawer (People/Chat/Minutes), Unified Bottom Controls,
- * Join/Leave Toasts, and End-for-All confirmation dialog.
+ * Join/Leave Toasts, Host Controls, and confirmation dialogs.
  */
 export function ActiveMeetingWorkspace({
   roomId,
   meeting,
   participantRole,
   token,
+  realtimeToken,
+  currentUserId,
   serverUrl,
   initialMedia,
   onMediaStateChange,
   onLeaveRoom,
   onEndMeetingForAll,
+  onMeetingUpdate,
+  onRemoved,
   onRoomEnded,
   onRejoin,
-  messages,
-  newMessage,
-  onNewMessageChange,
-  onSendMessage,
   minutesText,
   onMinutesChange,
 }) {
+  const isHost = participantRole === 'host';
   const [layoutMode, setLayoutMode] = useState('grid'); // 'grid' | 'speaker'
+  const [isPresenting, setIsPresenting] = useState(false);
   const [activeDrawerTab, setActiveDrawerTab] = useState(null); // null | 'people' | 'chat' | 'minutes'
   const [pinnedIdentity, setPinnedIdentity] = useState(null);
   const [showEndDialog, setShowEndDialog] = useState(false);
@@ -333,23 +538,259 @@ export function ActiveMeetingWorkspace({
   const [endError, setEndError] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
 
+  // Host control state
+  const [allowScreenShare, setAllowScreenShare] = useState(
+    () => meeting?.allow_screen_share ?? true
+  );
+  const [isUpdatingScreenShare, setIsUpdatingScreenShare] = useState(false);
+  const [mutingIds, setMutingIds] = useState(() => new Set());
+  const [hostActionError, setHostActionError] = useState('');
+  const [removeTarget, setRemoveTarget] = useState(null);
+  const [isRemoving, setIsRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState('');
+  const [controlNotices, setControlNotices] = useState([]);
+
   const [disconnectError, setDisconnectError] = useState('');
+  const [disconnectKind, setDisconnectKind] = useState(null); // null | 'recoverable' | 'duplicate_identity'
+  const [isAutoRecovering, setIsAutoRecovering] = useState(false);
   const [isRejoining, setIsRejoining] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const [mediaFailure, setMediaFailure] = useState('');
+  const [chatDraft, setChatDraft] = useState('');
+
+  const terminalHandledRef = useRef(false);
+  const explicitLeaveRef = useRef(false);
+  const unmountedRef = useRef(false);
+  const autoRecoverAttemptedRef = useRef(false);
+  const autoRecoverInFlightRef = useRef(false);
+  const onRejoinRef = useRef(onRejoin);
+  const onRemovedRef = useRef(onRemoved);
+  const onRoomEndedRef = useRef(onRoomEnded);
+  const onLeaveRoomRef = useRef(onLeaveRoom);
+  const noticeTimersRef = useRef(new Map());
+  const hostErrTimerRef = useRef(null);
+
+  useEffect(() => {
+    onRejoinRef.current = onRejoin;
+    onRemovedRef.current = onRemoved;
+    onRoomEndedRef.current = onRoomEnded;
+    onLeaveRoomRef.current = onLeaveRoom;
+  }, [onRejoin, onRemoved, onRoomEnded, onLeaveRoom]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onOffline = () => setIsOffline(true);
+    const onOnline = () => setIsOffline(false);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof meeting?.allow_screen_share === 'boolean') {
+      setAllowScreenShare(meeting.allow_screen_share);
+    }
+  }, [meeting?.allow_screen_share]);
+
+  useEffect(() => {
+    const timers = noticeTimersRef.current;
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+      timers.clear();
+      if (hostErrTimerRef.current) {
+        window.clearTimeout(hostErrTimerRef.current);
+      }
+    };
+  }, []);
+
+  const pushControlNotice = useCallback((kind, text) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setControlNotices((prev) => [...prev.slice(-2), { id, kind, text }]);
+    const timer = window.setTimeout(() => {
+      setControlNotices((prev) => prev.filter((n) => n.id !== id));
+      noticeTimersRef.current.delete(id);
+    }, 4500);
+    noticeTimersRef.current.set(id, timer);
+  }, []);
+
+  const showHostActionError = useCallback((msg) => {
+    setHostActionError(msg);
+    if (hostErrTimerRef.current) {
+      window.clearTimeout(hostErrTimerRef.current);
+    }
+    hostErrTimerRef.current = window.setTimeout(() => {
+      setHostActionError('');
+      hostErrTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const triggerRemovedOnce = useCallback(() => {
+    if (terminalHandledRef.current) return;
+    terminalHandledRef.current = true;
+    onRemovedRef.current?.();
+  }, []);
+
+  const triggerEndedOnce = useCallback(() => {
+    if (terminalHandledRef.current) return;
+    terminalHandledRef.current = true;
+    onRoomEndedRef.current?.();
+  }, []);
+
+  const handlePolicySync = useCallback(
+    (nextAllow) => {
+      setAllowScreenShare(nextAllow);
+      onMeetingUpdate?.((prev) =>
+        prev ? { ...prev, allow_screen_share: nextAllow } : prev
+      );
+    },
+    [onMeetingUpdate]
+  );
+
+  const handleControlEvent = useCallback(
+    (ctrl) => {
+      if (!ctrl) return;
+      switch (ctrl.action) {
+        case 'muted':
+          pushControlNotice('muted', ctrl.notice);
+          break;
+        case 'removed':
+          triggerRemovedOnce();
+          break;
+        case 'meeting_ended':
+          triggerEndedOnce();
+          break;
+        case 'screen_share_policy':
+          handlePolicySync(ctrl.allowScreenShare);
+          if (!isHost) {
+            pushControlNotice(
+              ctrl.allowScreenShare ? 'policy_enabled' : 'policy_disabled',
+              ctrl.allowScreenShare
+                ? 'The host enabled screen sharing.'
+                : 'The host disabled screen sharing.'
+            );
+          }
+          break;
+        default:
+          break;
+      }
+    },
+    [isHost, handlePolicySync, pushControlNotice, triggerEndedOnce, triggerRemovedOnce]
+  );
+
+  const chat = useMeetingChat({
+    roomName: meeting?.room_name || roomId,
+    realtimeToken,
+    currentUserId,
+    isChatOpen: activeDrawerTab === 'chat',
+    enabled: !disconnectError,
+    onControlEvent: handleControlEvent,
+  });
+
+  const handleMuteParticipant = useCallback(
+    async (participant) => {
+      const targetId = participant?.identity;
+      if (!targetId) return;
+      setHostActionError('');
+      setMutingIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetId);
+        return next;
+      });
+      try {
+        await apiClient.post(
+          `/api/v1/meetings/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(targetId)}/mute`
+        );
+      } catch (err) {
+        showHostActionError(
+          err.response?.data?.message ||
+            'Could not mute participant. Please try again.'
+        );
+      } finally {
+        setMutingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetId);
+          return next;
+        });
+      }
+    },
+    [roomId, showHostActionError]
+  );
+
+  const handleRequestRemoveParticipant = useCallback((participant) => {
+    setRemoveError('');
+    setRemoveTarget(participant);
+  }, []);
+
+  const handleConfirmRemove = async () => {
+    if (!removeTarget?.identity) return;
+    setRemoveError('');
+    setIsRemoving(true);
+    try {
+      await apiClient.post(
+        `/api/v1/meetings/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(removeTarget.identity)}/remove`
+      );
+      setRemoveTarget(null);
+    } catch (err) {
+      setRemoveError(
+        err.response?.data?.message ||
+          'Could not remove participant. Please try again.'
+      );
+    } finally {
+      setIsRemoving(false);
+    }
+  };
+
+  const handleToggleScreenSharePolicy = useCallback(
+    async (nextAllow) => {
+      setHostActionError('');
+      setIsUpdatingScreenShare(true);
+      try {
+        const res = await apiClient.patch(
+          `/api/v1/meetings/${encodeURIComponent(roomId)}/settings`,
+          { allow_screen_share: nextAllow }
+        );
+        const updated = res.data?.meeting;
+        if (updated) {
+          onMeetingUpdate?.(updated);
+          setAllowScreenShare(Boolean(updated.allow_screen_share));
+        } else {
+          setAllowScreenShare(nextAllow);
+        }
+      } catch (err) {
+        showHostActionError(
+          err.response?.data?.message ||
+            'Could not update screen-sharing setting.'
+        );
+      } finally {
+        setIsUpdatingScreenShare(false);
+      }
+    },
+    [roomId, onMeetingUpdate, showHostActionError]
+  );
 
   const { micEnabled, camEnabled, audioDeviceId, videoDeviceId, audioOutputId } =
     initialMedia;
 
-  const roomOptions = useMemo(
-    () => ({
-      adaptiveStream: true,
-      dynacast: true,
-      audioCaptureDefaults: audioDeviceId ? { deviceId: audioDeviceId } : undefined,
-      videoCaptureDefaults: videoDeviceId ? { deviceId: videoDeviceId } : undefined,
-      audioOutput: audioOutputId ? { deviceId: audioOutputId } : undefined,
-    }),
-    [audioDeviceId, videoDeviceId, audioOutputId]
-  );
+  // Keep roomOptions immutable for the mounted LiveKitRoom so switching mic/cam/speaker
+  // mid-meeting never forces useLiveKitRoom to tear down and recreate the Room mid-recovery.
+  const [roomOptions] = useState(() => ({
+    adaptiveStream: true,
+    dynacast: true,
+    audioCaptureDefaults: audioDeviceId ? { deviceId: audioDeviceId } : undefined,
+    videoCaptureDefaults: videoDeviceId ? { deviceId: videoDeviceId } : undefined,
+    audioOutput: audioOutputId ? { deviceId: audioOutputId } : undefined,
+  }));
 
   const initialAudio = useMemo(
     () => (micEnabled ? (audioDeviceId ? { deviceId: audioDeviceId } : true) : false),
@@ -399,57 +840,187 @@ export function ActiveMeetingWorkspace({
     }
   };
 
-  const handleDisconnected = (reason) => {
-    if (reason === DisconnectReason.ROOM_DELETED) {
-      onRoomEnded?.();
-      return;
-    }
+  const handleLeaveClick = useCallback((opts) => {
+    explicitLeaveRef.current = true;
+    onLeaveRoomRef.current?.(opts);
+  }, []);
 
-    // CLIENT_INITIATED occurs on explicit Leave or React 19 StrictMode dev unmount
-    if (reason === DisconnectReason.CLIENT_INITIATED || reason === undefined) {
-      return;
-    }
+  const handleRoomConnected = useCallback(() => {
+    autoRecoverAttemptedRef.current = false;
+    setIsAutoRecovering(false);
+  }, []);
 
-    if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
-      setDisconnectError('You joined this meeting from another tab or device.');
-    } else if (reason === DisconnectReason.PARTICIPANT_REMOVED) {
-      setDisconnectError('You were removed from this meeting.');
-    } else {
-      setDisconnectError(
-        'Disconnected from media server. Check your connection and rejoin.'
-      );
-    }
-  };
-
-  const handleRejoinClick = async () => {
-    if (!onRejoin) return;
+  const handleRejoinClick = useCallback(async () => {
+    const rejoin = onRejoinRef.current;
+    if (!rejoin || isRejoining) return;
     setIsRejoining(true);
     try {
-      const ok = await onRejoin();
-      if (ok) {
+      const outcome = await rejoin();
+      if (unmountedRef.current) return;
+      if (outcome === 'ok') {
+        autoRecoverAttemptedRef.current = false;
         setDisconnectError('');
-      } else {
-        setDisconnectError('Unable to rejoin the room. Please try again.');
+        setDisconnectKind(null);
+      } else if (outcome === 'failed') {
+        setDisconnectKind('recoverable');
+        setDisconnectError(
+          typeof navigator !== 'undefined' && !navigator.onLine
+            ? "You're offline. We'll reconnect automatically when your connection returns."
+            : 'Unable to rejoin the meeting. Check your connection and try again.'
+        );
       }
     } finally {
-      setIsRejoining(false);
+      if (!unmountedRef.current) {
+        setIsRejoining(false);
+      }
     }
-  };
+  }, [isRejoining]);
+
+  // Auto-retry once browser connectivity returns while on a recoverable Connection Lost screen
+  useEffect(() => {
+    if (!disconnectError || disconnectKind !== 'recoverable') return undefined;
+    const onOnline = () => {
+      handleRejoinClick();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [disconnectError, disconnectKind, handleRejoinClick]);
+
+  const handleDisconnected = useCallback(
+    async (reason) => {
+      if (
+        unmountedRef.current ||
+        explicitLeaveRef.current ||
+        terminalHandledRef.current
+      ) {
+        return;
+      }
+
+      const kind = classifyDisconnectReason(reason);
+      if (kind === 'ended') {
+        triggerEndedOnce();
+        return;
+      }
+      if (kind === 'removed') {
+        triggerRemovedOnce();
+        return;
+      }
+      if (kind === 'client_initiated') {
+        return;
+      }
+      if (kind === 'duplicate_identity') {
+        setDisconnectKind('duplicate_identity');
+        setDisconnectError(
+          'You joined this meeting from another tab or device.'
+        );
+        return;
+      }
+
+      // Ignore redundant Disconnected events while a silent auto-rejoin is already running
+      if (autoRecoverInFlightRef.current) {
+        return;
+      }
+
+      // Recoverable disconnect (including reason === undefined on reconnect exhaustion or expired token):
+      // attempt one silent token refresh + reconnect before showing Connection Lost (ADR 0006).
+      const rejoin = onRejoinRef.current;
+      if (!autoRecoverAttemptedRef.current && rejoin) {
+        autoRecoverAttemptedRef.current = true;
+        autoRecoverInFlightRef.current = true;
+        setIsAutoRecovering(true);
+        try {
+          const outcome = await rejoin();
+          if (unmountedRef.current || terminalHandledRef.current) return;
+          if (outcome === 'ok') {
+            setDisconnectError('');
+            setDisconnectKind(null);
+            setIsAutoRecovering(false);
+            return;
+          }
+          if (outcome === 'terminal') {
+            setIsAutoRecovering(false);
+            return;
+          }
+        } catch {
+          // Fall through to Connection Lost recovery screen
+        } finally {
+          autoRecoverInFlightRef.current = false;
+        }
+        if (unmountedRef.current || terminalHandledRef.current) return;
+        setIsAutoRecovering(false);
+      }
+
+      setDisconnectKind('recoverable');
+      setDisconnectError(
+        typeof navigator !== 'undefined' && !navigator.onLine
+          ? "You're offline. We'll reconnect automatically when your connection returns."
+          : 'Lost connection to the meeting. Check your network and rejoin.'
+      );
+    },
+    [triggerEndedOnce, triggerRemovedOnce]
+  );
+
+  // Memoized callbacks prevent useLiveKitRoom from re-triggering room.connect() on parent re-renders
+  const handleMediaDeviceFailure = useCallback((failure, kind) => {
+    if (!kind) return;
+    setMediaFailure(
+      `Media device issue (${failure || 'permission denied'}). You can still watch and listen.`
+    );
+  }, []);
+
+  const handleRoomError = useCallback((err) => {
+    if (
+      unmountedRef.current ||
+      explicitLeaveRef.current ||
+      terminalHandledRef.current ||
+      autoRecoverInFlightRef.current
+    ) {
+      return;
+    }
+
+    const name = err?.name || '';
+    const msg = err?.message || '';
+
+    // Ignore cancelled connect attempts from deliberate disconnects/remounts (ConnectionErrorReason.Cancelled = 3)
+    if (err?.reason === 3 || /client initiated disconnect/i.test(msg)) {
+      return;
+    }
+
+    const isNonFatalMediaError =
+      name === 'NotAllowedError' ||
+      name === 'NotFoundError' ||
+      name === 'NotReadableError' ||
+      name === 'OverconstrainedError' ||
+      name === 'PublishTrackError' ||
+      name === 'TrackInvalidError' ||
+      name === 'MediaDeviceError' ||
+      /permission|device|camera|microphone|getUserMedia|publish track/i.test(msg);
+
+    if (isNonFatalMediaError) {
+      setMediaFailure(
+        msg ||
+          'Could not start camera or microphone. You can still watch and listen.'
+      );
+      return;
+    }
+    setDisconnectKind('recoverable');
+    setDisconnectError(msg || 'Unable to connect to media server.');
+  }, []);
 
   if (disconnectError) {
+    const isDuplicate = disconnectKind === 'duplicate_identity';
     return (
-      <div className="flex h-screen flex-col items-center justify-center bg-[var(--bg)] p-6 text-[var(--ink)]">
-        <div className="w-full max-w-md border border-[var(--rule-strong)] bg-[var(--s1)] p-8 text-center">
-          <AlertCircle className="mx-auto mb-3 h-9 w-9 text-[var(--red)]" />
-          <h2 className="font-display text-2xl font-semibold text-[var(--ink)]">
-            Connection Interrupted
+      <div className="flex h-dvh flex-col items-center justify-center bg-[var(--bg)] p-6 text-[var(--ink)]">
+        <div className="w-full max-w-sm text-center">
+          <h2 className="font-display text-3xl font-semibold text-[var(--ink)]">
+            {isDuplicate ? 'Disconnected' : isOffline ? 'You’re offline' : 'Connection lost'}
           </h2>
           <p className="mt-2 text-sm text-[var(--ink2)]">{disconnectError}</p>
-          <div className="mt-6 flex items-center justify-center gap-3">
+          <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-center sm:gap-3">
             <button
               type="button"
-              onClick={onLeaveRoom}
-              className="h-10 cursor-pointer border border-[var(--rule-strong)] bg-[var(--bg)] px-4 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--s2)]"
+              onClick={() => handleLeaveClick({ skipServer: isDuplicate })}
+              className="h-12 w-full cursor-pointer border border-[var(--rule-strong)] bg-transparent px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)] sm:h-10 sm:w-auto sm:text-xs"
             >
               Leave
             </button>
@@ -457,12 +1028,12 @@ export function ActiveMeetingWorkspace({
               type="button"
               disabled={isRejoining}
               onClick={handleRejoinClick}
-              className="inline-flex h-10 cursor-pointer items-center gap-2 bg-[var(--red)] px-5 font-ui text-xs font-bold text-white hover:bg-[var(--red-hover)] disabled:opacity-60"
+              className="btn-hanko inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 bg-[var(--red)] px-5 font-ui text-sm font-semibold text-white hover:bg-[var(--red-hover)] disabled:opacity-60 sm:h-10 sm:w-auto sm:text-xs"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRejoining ? 'animate-spin' : ''}`}
               />
-              <span>{isRejoining ? 'Rejoining...' : 'Rejoin Room'}</span>
+              <span>{isRejoining ? 'Rejoining...' : 'Rejoin'}</span>
             </button>
           </div>
         </div>
@@ -474,37 +1045,23 @@ export function ActiveMeetingWorkspace({
     <LiveKitRoom
       token={token}
       serverUrl={serverUrl}
-      connect={Boolean(token && serverUrl)}
+      connect={Boolean(token && serverUrl && !isAutoRecovering && !disconnectError)}
       options={roomOptions}
       audio={initialAudio}
       video={initialVideo}
       onDisconnected={handleDisconnected}
-      onMediaDeviceFailure={(failure) => {
-        setMediaFailure(
-          `Media device issue (${failure || 'permission denied'}). You can still watch and listen.`
-        );
-      }}
-      onError={(err) => {
-        const name = err?.name || '';
-        const msg = err?.message || '';
-        const isDeviceError =
-          name === 'NotAllowedError' ||
-          name === 'NotFoundError' ||
-          name === 'NotReadableError' ||
-          name === 'OverconstrainedError' ||
-          /permission|device|camera|microphone|getUserMedia/i.test(msg);
-
-        if (isDeviceError) {
-          setMediaFailure(
-            msg || 'Could not start camera or microphone. You can still watch and listen.'
-          );
-          return;
-        }
-        setDisconnectError(msg || 'Unable to connect to LiveKit media server.');
-      }}
-      className="flex h-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--ink)]"
+      onMediaDeviceFailure={handleMediaDeviceFailure}
+      onError={handleRoomError}
+      className="flex h-dvh flex-col overflow-hidden bg-[var(--bg)] text-[var(--ink)]"
     >
       <RoomAudioRenderer />
+      <RoomReconnectGuard
+        roomId={roomId}
+        onConnected={handleRoomConnected}
+        onRoomEnded={triggerEndedOnce}
+        onRemoved={triggerRemovedOnce}
+        onPolicySync={handlePolicySync}
+      />
 
       <TopHeader
         meeting={meeting}
@@ -516,10 +1073,12 @@ export function ActiveMeetingWorkspace({
       <StatusBanners
         mediaFailure={mediaFailure}
         onDismissMediaFailure={() => setMediaFailure('')}
+        isAutoRecovering={isAutoRecovering}
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[var(--s1)]/40">
         <JoinLeaveToasts />
+        <ControlNoticeToasts notices={controlNotices} />
 
         <VideoStage
           layoutMode={layoutMode}
@@ -528,21 +1087,31 @@ export function ActiveMeetingWorkspace({
           onTogglePin={handleTogglePin}
           onClearPin={handleClearPin}
           onOpenPeople={() => setActiveDrawerTab('people')}
+          onPresentingChange={setIsPresenting}
         />
 
         <SideDrawer
           activeTab={activeDrawerTab}
           onSelectTab={setActiveDrawerTab}
           onClose={() => setActiveDrawerTab(null)}
+          disableEscape={showEndDialog || Boolean(removeTarget)}
           hostId={meeting?.host_id}
+          isHost={isHost}
+          currentUserId={currentUserId}
           pinnedIdentity={pinnedIdentity}
           onTogglePin={handleTogglePin}
           onCopyInviteLink={handleCopyLink}
           copiedLink={copiedLink}
-          messages={messages}
-          newMessage={newMessage}
-          onNewMessageChange={onNewMessageChange}
-          onSendMessage={onSendMessage}
+          allowScreenShare={allowScreenShare}
+          isUpdatingScreenShare={isUpdatingScreenShare}
+          hostActionError={hostActionError}
+          mutingIds={mutingIds}
+          onToggleScreenSharePolicy={handleToggleScreenSharePolicy}
+          onMuteParticipant={handleMuteParticipant}
+          onRequestRemoveParticipant={handleRequestRemoveParticipant}
+          chat={chat}
+          chatDraft={chatDraft}
+          onChatDraftChange={setChatDraft}
           minutesText={minutesText}
           onMinutesChange={onMinutesChange}
         />
@@ -550,14 +1119,19 @@ export function ActiveMeetingWorkspace({
 
       <MeetingControls
         startedAt={meeting?.started_at}
-        isHost={participantRole === 'host'}
+        isHost={isHost}
+        canShareScreen={allowScreenShare}
+        isPresenting={isPresenting}
+        unreadChatCount={chat.unreadCount}
         layoutMode={layoutMode}
         onToggleLayout={() =>
           setLayoutMode((m) => (m === 'grid' ? 'speaker' : 'grid'))
         }
         activeDrawerTab={activeDrawerTab}
         onToggleDrawerTab={handleToggleDrawerTab}
-        onLeave={onLeaveRoom}
+        onCopyLink={handleCopyLink}
+        copiedLink={copiedLink}
+        onLeave={handleLeaveClick}
         onRequestEndForAll={() => {
           setEndError('');
           setShowEndDialog(true);
@@ -574,6 +1148,17 @@ export function ActiveMeetingWorkspace({
           setShowEndDialog(false);
         }}
         onConfirm={handleConfirmEnd}
+      />
+
+      <RemoveParticipantDialog
+        participant={removeTarget}
+        isRemoving={isRemoving}
+        error={removeError}
+        onCancel={() => {
+          setRemoveError('');
+          setRemoveTarget(null);
+        }}
+        onConfirm={handleConfirmRemove}
       />
     </LiveKitRoom>
   );

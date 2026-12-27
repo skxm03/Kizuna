@@ -4,47 +4,68 @@ import (
 	"log/slog"
 	"net/http"
 
+	"kizuna/meeting/internal/livekit"
 	"kizuna/meeting/internal/middleware"
 	"kizuna/meeting/internal/repository"
 	"kizuna/meeting/internal/service"
 )
 
-// NewMeetingRouter registers meeting application routes and health probes on http.ServeMux.
-func NewMeetingRouter(logger *slog.Logger, svc service.Service, jwtSecret []byte) http.Handler {
-	mux := http.NewServeMux()
+// RouterOptions configures optional adapters mounted on the meeting router.
+type RouterOptions struct {
+	Pinger          repository.Pinger
+	WebhookVerifier livekit.WebhookVerifier
+}
 
-	meetingHandler := NewMeetingHandler(logger, svc, jwtSecret)
+// NewMeetingRouter registers meeting application routes and health probes on http.ServeMux.
+func NewMeetingRouter(logger *slog.Logger, svc service.Service, jwtSecret []byte, pingers ...repository.Pinger) http.Handler {
+	var pinger repository.Pinger
+	if len(pingers) > 0 {
+		pinger = pingers[0]
+	}
+	return NewMeetingRouterWithOptions(logger, svc, jwtSecret, RouterOptions{Pinger: pinger})
+}
+
+// NewMeetingRouterWithOptions registers browser-authenticated meeting routes (under RequireCSRF)
+// and server-to-server webhook routes (authenticated cryptographically, bypassing RequireCSRF).
+func NewMeetingRouterWithOptions(logger *slog.Logger, svc service.Service, jwtSecret []byte, opts RouterOptions) http.Handler {
+	browserMux := http.NewServeMux()
+
+	meetingHandler := NewMeetingHandler(logger, svc)
+	healthHandler := NewHealthHandler("meeting", opts.Pinger)
 	authMiddleware := middleware.RequireAuth(jwtSecret)
 
-	// Health and readiness probes
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","service":"meeting"}`))
-	})
-	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ready","service":"meeting"}`))
-	})
+	// Health and readiness probes (bounded 2s readiness timeout via HealthHandler)
+	browserMux.HandleFunc("GET /health", healthHandler.Health)
+	browserMux.HandleFunc("GET /ready", healthHandler.Ready)
 
-	// Meeting routes
-	mux.Handle("POST /api/v1/meetings", authMiddleware(http.HandlerFunc(meetingHandler.CreateMeeting)))
-	mux.Handle("POST /api/v1/meetings/", authMiddleware(http.HandlerFunc(meetingHandler.CreateMeeting)))
+	// Meeting routes (all authenticated per ADR 0004)
+	browserMux.Handle("POST /api/v1/meetings", authMiddleware(http.HandlerFunc(meetingHandler.CreateMeeting)))
+	browserMux.Handle("POST /api/v1/meetings/", authMiddleware(http.HandlerFunc(meetingHandler.CreateMeeting)))
 
-	mux.Handle("GET /api/v1/meetings", authMiddleware(http.HandlerFunc(meetingHandler.ListUserMeetings)))
-	mux.Handle("GET /api/v1/meetings/", authMiddleware(http.HandlerFunc(meetingHandler.ListUserMeetings)))
+	browserMux.Handle("GET /api/v1/meetings", authMiddleware(http.HandlerFunc(meetingHandler.ListUserMeetings)))
+	browserMux.Handle("GET /api/v1/meetings/", authMiddleware(http.HandlerFunc(meetingHandler.ListUserMeetings)))
 
-	mux.HandleFunc("GET /api/v1/meetings/{id}", meetingHandler.GetMeeting)
-	mux.HandleFunc("POST /api/v1/meetings/{id}/join", meetingHandler.JoinMeeting)
+	browserMux.Handle("GET /api/v1/meetings/{id}", authMiddleware(http.HandlerFunc(meetingHandler.GetMeeting)))
+	browserMux.Handle("POST /api/v1/meetings/{id}/join", authMiddleware(http.HandlerFunc(meetingHandler.JoinMeeting)))
 
-	mux.Handle("POST /api/v1/meetings/{id}/end", authMiddleware(http.HandlerFunc(meetingHandler.EndMeeting)))
-	mux.HandleFunc("POST /api/v1/meetings/{id}/leave", meetingHandler.LeaveMeeting)
+	browserMux.Handle("POST /api/v1/meetings/{id}/end", authMiddleware(http.HandlerFunc(meetingHandler.EndMeeting)))
+	browserMux.Handle("POST /api/v1/meetings/{id}/leave", authMiddleware(http.HandlerFunc(meetingHandler.LeaveMeeting)))
 
-	// Wrap mux with CSRF defense, logging, and panic recovery middlewares
-	handler := middleware.RequireCSRF()(mux)
+	// Host control endpoints
+	browserMux.Handle("POST /api/v1/meetings/{id}/participants/{userId}/mute", authMiddleware(http.HandlerFunc(meetingHandler.MuteParticipant)))
+	browserMux.Handle("POST /api/v1/meetings/{id}/participants/{userId}/remove", authMiddleware(http.HandlerFunc(meetingHandler.RemoveParticipant)))
+	browserMux.Handle("PATCH /api/v1/meetings/{id}/settings", authMiddleware(http.HandlerFunc(meetingHandler.UpdateSettings)))
+
+	// Root mux separates server-to-server LiveKit webhooks from browser RequireCSRF middleware (ADR 0006).
+	rootMux := http.NewServeMux()
+	if opts.WebhookVerifier != nil {
+		webhookHandler := NewWebhookHandler(logger, opts.WebhookVerifier, svc)
+		rootMux.HandleFunc("POST /api/v1/webhooks/livekit", webhookHandler.HandleLiveKit)
+	}
+	rootMux.Handle("/", middleware.RequireCSRF()(browserMux))
+
+	handler := middleware.Recoverer(logger)(rootMux)
 	handler = middleware.RequestLogger(logger)(handler)
-	handler = middleware.Recoverer(logger)(handler)
 
 	return handler
 }
@@ -57,8 +78,8 @@ func NewRouter(logger *slog.Logger, pinger repository.Pinger) http.Handler {
 	mux.HandleFunc("/health", healthHandler.Health)
 	mux.HandleFunc("/ready", healthHandler.Ready)
 
-	handler := middleware.RequestLogger(logger)(mux)
-	handler = middleware.Recoverer(logger)(handler)
+	handler := middleware.Recoverer(logger)(mux)
+	handler = middleware.RequestLogger(logger)(handler)
 
 	return handler
 }

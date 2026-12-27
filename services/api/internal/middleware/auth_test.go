@@ -1,6 +1,9 @@
 package middleware_test
 
 import (
+	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -87,5 +90,36 @@ func TestRequireAuthMiddleware(t *testing.T) {
 	}
 	if extractedUserID != "usr_user456" {
 		t.Fatalf("expected extracted user 'usr_user456', got '%s'", extractedUserID)
+	}
+}
+
+func TestRequestLoggerAndRecoverer_JSONEnvelopeAndRequestID(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := middleware.RequestLogger(logger)(
+		middleware.Recoverer(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			panic("boom")
+		})),
+	)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/explode", nil)
+	req.Header.Set("X-Request-ID", "trace-12345")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", rr.Code)
+	}
+	if got := rr.Header().Get("X-Request-ID"); got != "trace-12345" {
+		t.Fatalf("expected X-Request-ID trace-12345, got %q", got)
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("expected application/json Content-Type, got %q", ct)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("invalid JSON body: %v", err)
+	}
+	if body["error"] != "internal_error" || body["request_id"] != "trace-12345" {
+		t.Fatalf("unexpected error envelope: %+v", body)
 	}
 }

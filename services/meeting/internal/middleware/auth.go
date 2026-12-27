@@ -26,13 +26,13 @@ func RequireAuth(jwtSecret []byte) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tokenStr := ExtractToken(r)
 			if tokenStr == "" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				writeAuthError(w, r, "authentication required")
 				return
 			}
 
 			userID, err := verifyToken(tokenStr, jwtSecret)
 			if err != nil {
-				http.Error(w, "invalid or expired access token", http.StatusUnauthorized)
+				writeAuthError(w, r, "invalid or expired access token")
 				return
 			}
 
@@ -40,6 +40,20 @@ func RequireAuth(jwtSecret []byte) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func writeAuthError(w http.ResponseWriter, r *http.Request, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	payload := map[string]string{
+		"error":   "unauthorized",
+		"code":    "unauthorized",
+		"message": message,
+	}
+	if reqID := RequestIDFromContext(r.Context()); reqID != "" {
+		payload["request_id"] = reqID
+	}
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 // ExtractToken retrieves the access token from cookies or Bearer Authorization header.
@@ -71,8 +85,22 @@ func VerifyToken(tokenString string, jwtSecret []byte) (string, error) {
 }
 
 func verifyToken(tokenString string, jwtSecret []byte) (string, error) {
+	if len(jwtSecret) == 0 {
+		return "", http.ErrNoCookie
+	}
 	parts := strings.Split(tokenString, ".")
 	if len(parts) != 3 {
+		return "", http.ErrNoCookie
+	}
+
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", http.ErrNoCookie
+	}
+	var header struct {
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil || header.Alg != "HS256" {
 		return "", http.ErrNoCookie
 	}
 
@@ -94,7 +122,7 @@ func verifyToken(tokenString string, jwtSecret []byte) (string, error) {
 		return "", err
 	}
 
-	if time.Now().Unix() > claims.ExpiresAt {
+	if claims.UserID == "" || time.Now().Unix() > claims.ExpiresAt {
 		return "", http.ErrNoCookie
 	}
 

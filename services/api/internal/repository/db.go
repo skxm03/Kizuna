@@ -28,7 +28,11 @@ func NewDB(ctx context.Context, dsn string) (*DB, error) {
 	config.MaxConns = 25
 	config.MinConns = 2
 	config.MaxConnLifetime = time.Hour
+	config.MaxConnLifetimeJitter = 5 * time.Minute
 	config.MaxConnIdleTime = 30 * time.Minute
+	config.HealthCheckPeriod = 30 * time.Second
+	config.PingTimeout = 2 * time.Second
+	config.ConnConfig.ConnectTimeout = 5 * time.Second
 
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -86,11 +90,44 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 	CREATE TABLE IF NOT EXISTS invitations (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 		meeting_id UUID NOT NULL,
+		room_name VARCHAR(255) NOT NULL DEFAULT '',
+		meeting_title VARCHAR(255) NOT NULL DEFAULT '',
 		email VARCHAR(255) NOT NULL,
 		invited_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		token_hash VARCHAR(64),
 		status VARCHAR(50) NOT NULL DEFAULT 'pending',
-		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		sent_at TIMESTAMPTZ,
+		accepted_at TIMESTAMPTZ,
+		accepted_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+		revoked_at TIMESTAMPTZ,
+		expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '7 days'),
+		last_error TEXT NOT NULL DEFAULT '',
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	);
+
+	ALTER TABLE invitations
+		ADD COLUMN IF NOT EXISTS room_name VARCHAR(255) NOT NULL DEFAULT '',
+		ADD COLUMN IF NOT EXISTS meeting_title VARCHAR(255) NOT NULL DEFAULT '',
+		ADD COLUMN IF NOT EXISTS token_hash VARCHAR(64),
+		ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ,
+		ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMPTZ,
+		ADD COLUMN IF NOT EXISTS accepted_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+		ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ,
+		ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '7 days'),
+		ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '',
+		ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_invitations_token_hash
+		ON invitations (token_hash)
+		WHERE token_hash IS NOT NULL;
+
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_invitations_meeting_email_active
+		ON invitations (meeting_id, LOWER(email))
+		WHERE status <> 'revoked';
+
+	CREATE INDEX IF NOT EXISTS idx_invitations_meeting_created_at
+		ON invitations (meeting_id, created_at DESC);
 	`
 	_, err := db.Pool.Exec(ctx, schema)
 	return err

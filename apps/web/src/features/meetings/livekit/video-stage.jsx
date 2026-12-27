@@ -6,14 +6,18 @@ import {
   useVisualStableUpdate,
 } from '@livekit/components-react';
 import { Track } from 'livekit-client';
-import { ChevronLeft, ChevronRight, PinOff, Users } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MonitorUp, PinOff } from 'lucide-react';
+import { EnsoLoader } from '@/components/ui/enso-loader';
 import { ParticipantTile } from './participant-tile';
+import { ScreenShareStage } from './screen-share-stage';
 import {
   DESKTOP_PAGE_SIZE,
   MOBILE_PAGE_SIZE,
   getGridDimensions,
+  getScreenShareKey,
   orderFilmstripTracks,
   paginateTracks,
+  resolveActiveScreenShare,
   resolveSpotlightIdentity,
   selectSpeakerCandidate,
 } from './stage-layout';
@@ -135,6 +139,7 @@ export function VideoStage({
   onTogglePin,
   onClearPin,
   onOpenPeople,
+  onPresentingChange,
 }) {
   const isMobile = useIsMobile();
   const pageSize = isMobile ? MOBILE_PAGE_SIZE : DESKTOP_PAGE_SIZE;
@@ -145,6 +150,64 @@ export function VideoStage({
     [{ source: Track.Source.Camera, withPlaceholder: true }],
     { onlySubscribed: false }
   );
+  // Separate screen-share subscription keeps camera pagination decoupled and avoids speaker churn
+  const screenShares = useTracks([Track.Source.ScreenShare], {
+    updateOnlyOn: [],
+    onlySubscribed: true,
+  });
+
+  const [selectedShareKey, setSelectedShareKey] = useState(null);
+  const [newestShareKey, setNewestShareKey] = useState(null);
+  const [overrideView, setOverrideView] = useState(null); // null | 'grid' | 'speaker'
+  const seenShareKeysRef = useRef(new Set());
+  const prevPinnedRef = useRef(pinnedIdentity);
+
+  // Auto-enter Presentation layout on newly started screen share; auto-restore when all shares stop
+  useEffect(() => {
+    const currentKeys = screenShares.map(getScreenShareKey);
+
+    if (currentKeys.length === 0) {
+      seenShareKeysRef.current = new Set();
+      setSelectedShareKey(null);
+      setNewestShareKey(null);
+      setOverrideView(null);
+      return;
+    }
+
+    const newlyAdded = currentKeys.filter((k) => !seenShareKeysRef.current.has(k));
+    seenShareKeysRef.current = new Set(currentKeys);
+
+    if (newlyAdded.length > 0) {
+      const latest = newlyAdded[newlyAdded.length - 1];
+      setNewestShareKey(latest);
+      setSelectedShareKey(null);
+      setOverrideView(null);
+    }
+  }, [screenShares]);
+
+  // If participant pins someone while browsing Grid during a presentation, switch override to Speaker
+  useEffect(() => {
+    if (pinnedIdentity && pinnedIdentity !== prevPinnedRef.current && overrideView === 'grid') {
+      setOverrideView('speaker');
+    }
+    prevPinnedRef.current = pinnedIdentity;
+  }, [pinnedIdentity, overrideView]);
+
+  const activeShare = useMemo(
+    () =>
+      resolveActiveScreenShare({
+        screenShares,
+        selectedShareKey,
+        newestShareKey,
+      }),
+    [screenShares, selectedShareKey, newestShareKey]
+  );
+
+  const isPresenting = Boolean(activeShare && !overrideView);
+
+  useEffect(() => {
+    onPresentingChange?.(isPresenting);
+  }, [isPresenting, onPresentingChange]);
 
   // Stabilizes slots across pages so active speakers float onto Page 1 without thrashing
   const stableTracks = useVisualStableUpdate(rawTracks, pageSize);
@@ -161,21 +224,55 @@ export function VideoStage({
     }
   }, [page, totalPages]);
 
-  if (rawTracks.length === 0) {
+  if (rawTracks.length === 0 && screenShares.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <div className="flex flex-col items-center gap-2 border border-[var(--rule)] bg-[var(--s1)] px-8 py-10 text-center">
-          <Users className="h-8 w-8 text-[var(--rule-strong)]" />
-          <span className="font-ui text-xs font-medium text-[var(--ink2)]">
-            Connecting to room...
-          </span>
-        </div>
+        <EnsoLoader size="md" label="Connecting..." />
       </div>
     );
   }
 
+  // PRESENTATION VIEW (when any screen share is active and participant has not switched to Grid)
+  if (isPresenting) {
+    const orderedCameras = orderFilmstripTracks(rawTracks, null);
+    return (
+      <ScreenShareStage
+        screenShares={screenShares}
+        activeShare={activeShare}
+        onSelectShare={setSelectedShareKey}
+        onSwitchToGrid={() => setOverrideView('grid')}
+        cameraTracks={orderedCameras}
+        hostId={hostId}
+        onOpenPeople={onOpenPeople}
+        maxFilmstrip={Math.max(1, pageSize - 1)}
+      />
+    );
+  }
+
+  const returnToPresentationBanner = activeShare && overrideView && (
+    <div className="flex shrink-0 items-center justify-between gap-3 border border-[var(--rule-strong)] bg-[var(--bg)] px-3 py-2 text-xs">
+      <span className="flex min-w-0 items-center gap-2 text-[var(--ink)]">
+        <MonitorUp className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
+        <span className="truncate">
+          {activeShare.participant.isLocal
+            ? 'You are presenting your screen'
+            : `${activeShare.participant.name || activeShare.participant.identity} is presenting`}
+        </span>
+      </span>
+      <button
+        type="button"
+        onClick={() => setOverrideView(null)}
+        className="shrink-0 cursor-pointer bg-[var(--red)] px-3 py-1 text-xs font-semibold text-white hover:bg-[var(--red-hover)]"
+      >
+        Return to presentation
+      </button>
+    </div>
+  );
+
+  const effectiveLayout = overrideView || layoutMode;
+
   // SPEAKER (SPOTLIGHT) VIEW
-  if (layoutMode === 'speaker') {
+  if (effectiveLayout === 'speaker') {
     const spotlightTrack =
       rawTracks.find((t) => t.participant.identity === spotlight.identity) ||
       rawTracks[0];
@@ -190,6 +287,7 @@ export function VideoStage({
 
     return (
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 md:p-4">
+        {returnToPresentationBanner}
         <div className="relative min-h-0 flex-1">
           {spotlight.isPinned && (
             <button
@@ -210,11 +308,11 @@ export function VideoStage({
         </div>
 
         {visibleFilmstrip.length > 0 && (
-          <div className="flex h-24 shrink-0 gap-2.5 overflow-x-auto pb-0.5 md:h-32">
+          <div className="flex h-24 shrink-0 snap-x snap-mandatory gap-2.5 overflow-x-auto pb-0.5 md:h-32">
             {visibleFilmstrip.map((trackRef) => (
               <div
                 key={`${trackRef.participant.identity}-${trackRef.source}`}
-                className="aspect-video h-full shrink-0"
+                className="aspect-video h-full shrink-0 snap-start"
               >
                 <ParticipantTile
                   trackRef={trackRef}
@@ -232,10 +330,10 @@ export function VideoStage({
                 className="flex aspect-video h-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1 border border-[var(--rule-strong)] bg-[var(--s1)] text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
                 title="View all participants"
               >
-                <span className="font-mono text-sm font-bold">
+                <span className="text-sm font-semibold tabular-nums">
                   +{overflowCount}
                 </span>
-                <span className="lbl text-[9px] text-[var(--ink2)]">More</span>
+                <span className="text-xs text-[var(--ink2)]">More</span>
               </button>
             )}
           </div>
@@ -250,6 +348,7 @@ export function VideoStage({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 md:p-4">
+      {returnToPresentationBanner}
       <div
         className="grid min-h-0 flex-1 gap-3"
         style={{
@@ -279,19 +378,19 @@ export function VideoStage({
             type="button"
             disabled={currentPage <= 1}
             onClick={() => setPage(currentPage - 1)}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40 md:h-8 md:w-8"
             aria-label="Previous page"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
-          <span className="font-mono text-xs text-[var(--ink2)]">
+          <span className="text-xs tabular-nums text-[var(--ink2)]">
             Page {currentPage} / {totalPages}
           </span>
           <button
             type="button"
             disabled={currentPage >= totalPages}
             onClick={() => setPage(currentPage + 1)}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40 md:h-8 md:w-8"
             aria-label="Next page"
           >
             <ChevronRight className="h-4 w-4" />

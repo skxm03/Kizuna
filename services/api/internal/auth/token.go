@@ -74,6 +74,17 @@ func (s *TokenSigner) Verify(tokenString string) (*Claims, error) {
 		return nil, ErrInvalidToken
 	}
 
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	var header struct {
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil || header.Alg != "HS256" {
+		return nil, ErrInvalidToken
+	}
+
 	unsignedToken := parts[0] + "." + parts[1]
 	expectedSig := s.computeSignature(unsignedToken)
 

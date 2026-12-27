@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
       POSTGRES_DB: ${POSTGRES_DB:-kizuna}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infrastructure/docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
@@ -32,7 +32,7 @@ services:
         fi
       '
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -49,6 +49,22 @@ services:
       retries: 5
       start_period: 3s
 
+  mailpit:
+    image: axllent/mailpit:v1.24
+    container_name: kizuna-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+    environment:
+      MP_MAX_MESSAGES: 500
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
+
   api:
     build:
       context: ./services/api
@@ -56,7 +72,7 @@ services:
     container_name: kizuna-api
     restart: unless-stopped
     ports:
-      - "${API_PORT:-8080}:8080"
+      - "127.0.0.1:${API_PORT:-8080}:8080"
     environment:
       APP_ENV: ${APP_ENV:-development}
       API_PORT: 8080
@@ -72,10 +88,19 @@ services:
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8080/api/v1/auth/google/callback}
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:5173}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      MEETING_SERVICE_URL: ${MEETING_SERVICE_URL:-http://meeting:8081}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-Kizuna <no-reply@kizuna.local>}
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
     volumes:
       - ./services/api:/app
     depends_on:
       postgres:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
 
   meeting:
@@ -85,7 +110,7 @@ services:
     container_name: kizuna-meeting
     restart: unless-stopped
     ports:
-      - "${MEETING_PORT:-8081}:8081"
+      - "127.0.0.1:${MEETING_PORT:-8081}:8081"
     environment:
       APP_ENV: ${APP_ENV:-development}
       MEETING_PORT: 8081
@@ -95,6 +120,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
       POSTGRES_DB: ${POSTGRES_DB:-kizuna}
       POSTGRES_SSLMODE: disable
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       LIVEKIT_URL: ${LIVEKIT_URL:-wss://livekit.kizuna.local}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret123456789012345678901234567890}
@@ -104,6 +132,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
 
   realtime:
     build:
@@ -112,7 +142,7 @@ services:
     container_name: kizuna-realtime
     restart: unless-stopped
     ports:
-      - "${REALTIME_PORT:-8082}:8082"
+      - "127.0.0.1:${REALTIME_PORT:-8082}:8082"
     environment:
       APP_ENV: ${APP_ENV:-development}
       REALTIME_PORT: 8082
@@ -120,6 +150,7 @@ services:
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       JWT_SECRET: ${JWT_SECRET:-dev-insecure-jwt-secret-replace-in-production-32-bytes}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:5173}
     volumes:
       - ./services/realtime:/app
     depends_on:

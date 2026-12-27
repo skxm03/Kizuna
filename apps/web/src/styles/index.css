@@ -23,6 +23,9 @@
   --m: clamp(16px, 3vw, 40px);
   --disp: clamp(88px, 17vw, 280px);
   --ease: cubic-bezier(0.2, 0.7, 0.1, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
   /* Vivid Japanese scarlet brand color */
   --red: #E80C0C;
@@ -36,7 +39,7 @@
   --s1: #EAE3D6;
   --s2: #E0D8C8;
   --ink: #1A1715;
-  --ink2: #5C554C;
+  --ink2: #524B43;
   --rule: #CFC6B5;
   --rule-strong: #8A8276;
   --red-text: #C10909;
@@ -52,15 +55,15 @@
 }
 
 [data-theme="dark"] {
-  --bg: #11100F;
-  --s1: #1A1816;
-  --s2: #242120;
+  --bg: #141311;
+  --s1: #1D1B18;
+  --s2: #272420;
   --ink: #EFE9DE;
-  --ink2: #A8A094;
+  --ink2: #B5ADA0;
   --rule: #2C2825;
   --rule-strong: #6E675D;
   --red-text: #FF4545;
-  --field: #1A1816;
+  --field: #1D1B18;
   --on-field: #EFE9DE;
   --on-field-small: #EFE9DE;
   --mark: #E80C0C;
@@ -86,7 +89,8 @@ html {
 body {
   background-color: var(--bg);
   color: var(--ink);
-  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: clip;
 }
 
 :focus-visible {
@@ -94,28 +98,58 @@ body {
   outline-offset: 3px;
 }
 
-/* Tracked small uppercase metadata labels */
-.lbl {
-  font-family: var(--font-ui);
-  font-weight: 500;
-  font-size: 11px;
-  line-height: 1.4;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
+::selection {
+  background-color: var(--red);
+  color: #ffffff;
 }
 
-/* Label anchored with a hairline rule extending to the container border */
-.lbl--rule {
-  display: flex;
-  align-items: center;
-  gap: 18px;
+/* Smooth View Transition wipe for ThemeToggle (takes priority when active) */
+html[data-magicui-theme-vt="active"]::view-transition-old(root),
+html[data-magicui-theme-vt="active"]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
-.lbl--rule::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background-color: var(--rule);
+/* Keep SakuraDrift petals live (unfrozen) during ThemeToggle's View Transition */
+html[data-magicui-theme-vt="active"] .kizuna-petals-layer {
+  view-transition-name: kizuna-petals;
+}
+
+html[data-magicui-theme-vt="active"]::view-transition-group(kizuna-petals) {
+  animation: none;
+  overflow: clip;
+}
+
+html[data-magicui-theme-vt="active"]::view-transition-old(kizuna-petals) {
+  display: none;
+}
+
+html[data-magicui-theme-vt="active"]::view-transition-new(kizuna-petals) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* Shoji-inspired route transition (runs only when ThemeToggle is NOT active) */
+html:not([data-magicui-theme-vt="active"])::view-transition-old(root) {
+  animation: kizuna-shoji-out 180ms var(--ease-out) both;
+}
+
+html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
+  animation: kizuna-shoji-in 240ms var(--ease-drawer) both;
+}
+
+@keyframes kizuna-shoji-out {
+  to {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+}
+
+@keyframes kizuna-shoji-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
 }
 
 /* Vertical Japanese text writing mode */
@@ -124,23 +158,339 @@ body {
   text-orientation: mixed;
 }
 
-/* The monumental display title */
-.auth-title {
-  font-family: var(--font-display);
-  font-weight: 400;
-  font-size: clamp(88px, 17vw, 280px);
-  line-height: 0.8;
-  letter-spacing: -0.04em;
-  margin-left: -0.04em;
-}
-
-/* Subtle link underline animation */
+/* Subtle link underline */
 .kizuna-link {
-  background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat;
   text-decoration: none;
-  transition: background-size 0.25s var(--ease);
+  text-underline-offset: 4px;
 }
 
 .kizuna-link:hover {
-  background-size: 100% 1px;
+  text-decoration: underline;
+}
+
+/* ==========================================================================
+   Kizuna Motion System (GPU-composited transform, opacity, clip-path)
+   ========================================================================== */
+
+/* 1. Enso calligraphic ink-circle loader */
+@keyframes kizuna-enso-draw {
+  0% {
+    stroke-dashoffset: 100;
+    opacity: 0.25;
+  }
+  52% {
+    stroke-dashoffset: 10;
+    opacity: 1;
+  }
+  78% {
+    stroke-dashoffset: 10;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -92;
+    opacity: 0.2;
+  }
+}
+
+.kizuna-enso-path {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: kizuna-enso-draw 1.85s var(--ease-in-out) infinite;
+}
+
+/* 2. Tapered 2px scarlet ink progress bar */
+@keyframes kizuna-ink-slide {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+    opacity: 0.4;
+  }
+  45% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(260%) scaleX(0.55);
+    opacity: 0.25;
+  }
+}
+
+.kizuna-ink-bar {
+  transform-origin: left center;
+  animation: kizuna-ink-slide 1.35s var(--ease-in-out) infinite;
+}
+
+/* 3. Self-drawing checkmark stroke */
+@keyframes kizuna-check-draw {
+  0% {
+    stroke-dashoffset: 102;
+    opacity: 0;
+  }
+  1% {
+    stroke-dashoffset: 100;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.kizuna-check-stroke {
+  stroke-dasharray: 102;
+  stroke-dashoffset: 102;
+  animation: kizuna-check-draw 210ms var(--ease-out) both;
+}
+
+/* 4. Authentic Kanji stroke-by-stroke drawing + wave choreography */
+@keyframes kizuna-kanji-stroke-draw {
+  0% {
+    stroke-dashoffset: 102;
+    opacity: 0;
+  }
+  1% {
+    stroke-dashoffset: 100;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.kizuna-kanji-stroke {
+  stroke-dasharray: 102;
+  stroke-dashoffset: 102;
+  animation: kizuna-kanji-stroke-draw var(--stroke-duration, 160ms) var(--ease-out) var(--stroke-delay, 0ms) both;
+}
+
+@keyframes kizuna-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--enter-y, 12px));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kizuna-rise {
+  animation: kizuna-rise-in var(--enter-duration, 460ms) var(--ease-out) var(--delay, 0ms) both;
+}
+
+/* 5. Ambient drifting sakura petals with gentle wind sway & tumble (Login left field) */
+@keyframes kizuna-petal-fall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg) scaleX(1);
+    opacity: 0;
+  }
+  10% {
+    opacity: var(--petal-opacity, 0.34);
+  }
+  35% {
+    transform: translate3d(var(--petal-sway, 20px), 30vh, 0) rotate(calc(var(--petal-rot, 160deg) * 0.35)) scaleX(0.72);
+  }
+  65% {
+    transform: translate3d(calc(var(--petal-drift, -60px) * 0.65), 68vh, 0) rotate(calc(var(--petal-rot, 160deg) * 0.7)) scaleX(1.05);
+    opacity: var(--petal-opacity, 0.34);
+  }
+  88% {
+    opacity: var(--petal-opacity, 0.34);
+  }
+  100% {
+    transform: translate3d(var(--petal-drift, -60px), 112vh, 0) rotate(var(--petal-rot, 160deg)) scaleX(0.8);
+    opacity: 0;
+  }
+}
+
+.kizuna-petal {
+  will-change: transform, opacity;
+  animation: kizuna-petal-fall var(--petal-duration, 13s) linear var(--petal-delay, 0s) infinite both;
+}
+
+/* 6. Hanko seal button press & fine-pointer hover arrow glide */
+.btn-hanko {
+  position: relative;
+  overflow: hidden;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 130ms var(--ease-out);
+}
+
+.btn-hanko:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-hanko::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: rgba(255, 255, 255, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms var(--ease-out);
+}
+
+.btn-hanko:active:not(:disabled)::after {
+  opacity: 1;
+  transition-duration: 0ms;
+}
+
+.btn-hanko-arrow {
+  transition: transform 200ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-hanko:hover:not(:disabled) .btn-hanko-arrow {
+    transform: translateX(5px);
+  }
+}
+
+/* 7. Spatial surfaces: Shoji side drawer, popovers, toasts, modals */
+.kizuna-drawer {
+  transition:
+    transform 240ms var(--ease-drawer),
+    opacity 200ms var(--ease-out);
+}
+
+@starting-style {
+  .kizuna-drawer {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+}
+
+.kizuna-popover {
+  transform-origin: bottom left;
+  transition:
+    transform 160ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+}
+
+@starting-style {
+  .kizuna-popover {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+}
+
+.kizuna-toast {
+  transition:
+    transform 220ms var(--ease-out),
+    opacity 200ms var(--ease-out);
+}
+
+@starting-style {
+  .kizuna-toast {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+.kizuna-modal-backdrop {
+  transition: opacity 180ms var(--ease-out);
+}
+
+.kizuna-modal-panel {
+  transform-origin: center;
+  transition:
+    transform 200ms var(--ease-out),
+    opacity 180ms var(--ease-out);
+}
+
+@starting-style {
+  .kizuna-modal-backdrop {
+    opacity: 0;
+  }
+  .kizuna-modal-panel {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+/* Mobile bottom sheet */
+.kizuna-sheet {
+  transition:
+    transform 240ms var(--ease-drawer),
+    opacity 180ms var(--ease-out);
+}
+
+@starting-style {
+  .kizuna-sheet {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+/* 8. Smooth Notes Accordion */
+.kizuna-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 220ms var(--ease-out),
+    opacity 180ms var(--ease-out);
+}
+
+.kizuna-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.kizuna-accordion-inner {
+  overflow: hidden;
+}
+
+/* 9. Reduced Motion — gentler, zero spatial travel, no ambient loops */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-magicui-theme-vt="active"])::view-transition-old(root),
+  html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
+    animation-duration: 120ms;
+    animation-name: kizuna-fade-only;
+  }
+
+  @keyframes kizuna-fade-only {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  .kizuna-kanji-stroke {
+    animation: none;
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+
+  .kizuna-rise {
+    animation: kizuna-fade-only 180ms ease both;
+    animation-delay: 0ms;
+  }
+
+  .kizuna-petal {
+    display: none;
+  }
+
+  .kizuna-enso-path {
+    animation: none;
+    stroke-dashoffset: 12;
+    opacity: 0.85;
+  }
+
+  .kizuna-ink-bar {
+    animation: none;
+    transform: translateX(0) scaleX(1);
+    opacity: 0.7;
+  }
+
+  .kizuna-drawer,
+  .kizuna-popover,
+  .kizuna-toast,
+  .kizuna-modal-panel,
+  .kizuna-sheet,
+  .kizuna-accordion,
+  .btn-hanko,
+  .btn-hanko-arrow {
+    transition-duration: 0.01ms;
+    transform: none;
+  }
 }

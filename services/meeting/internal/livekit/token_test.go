@@ -87,7 +87,7 @@ func TestTokenSigner_CreateJoinToken(t *testing.T) {
 		}
 	})
 
-	t.Run("creates valid LiveKit token for host with roomAdmin grant", func(t *testing.T) {
+	t.Run("creates valid LiveKit token with full publish sources and server-only roomAdmin=false (ADR 0005)", func(t *testing.T) {
 		tokenStr, err := signer.CreateJoinToken(ctx, "abc-defg-hij", "host-999", "Bob Host", true)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -98,13 +98,54 @@ func TestTokenSigner_CreateJoinToken(t *testing.T) {
 
 		var claims struct {
 			Video struct {
-				RoomAdmin bool `json:"roomAdmin"`
+				RoomAdmin         bool     `json:"roomAdmin"`
+				CanPublish        bool     `json:"canPublish"`
+				CanPublishSources []string `json:"canPublishSources"`
 			} `json:"video"`
 		}
-		_ = json.Unmarshal(claimsBytes, &claims)
+		if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+			t.Fatalf("failed to unmarshal claims: %v", err)
+		}
 
-		if !claims.Video.RoomAdmin {
-			t.Errorf("expected roomAdmin to be true for host")
+		if claims.Video.RoomAdmin {
+			t.Errorf("expected roomAdmin to be false on browser join token (ADR 0005)")
+		}
+		if !claims.Video.CanPublish {
+			t.Errorf("expected canPublish to be true")
+		}
+		if len(claims.Video.CanPublishSources) != 0 {
+			t.Errorf("expected empty canPublishSources when screen share allowed, got %v", claims.Video.CanPublishSources)
+		}
+	})
+
+	t.Run("restricts canPublishSources to lowercase camera and microphone when screen share disallowed", func(t *testing.T) {
+		tokenStr, err := signer.CreateJoinToken(ctx, "abc-defg-hij", "user-123", "Alice", false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		parts := strings.Split(tokenStr, ".")
+		claimsBytes, _ := base64.RawURLEncoding.DecodeString(parts[1])
+
+		var claims struct {
+			Video struct {
+				RoomAdmin         bool     `json:"roomAdmin"`
+				CanPublish        bool     `json:"canPublish"`
+				CanPublishSources []string `json:"canPublishSources"`
+			} `json:"video"`
+		}
+		if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+			t.Fatalf("failed to unmarshal claims: %v", err)
+		}
+
+		if claims.Video.RoomAdmin {
+			t.Errorf("expected roomAdmin to be false")
+		}
+		if !claims.Video.CanPublish {
+			t.Errorf("expected canPublish to remain true")
+		}
+		if len(claims.Video.CanPublishSources) != 2 || claims.Video.CanPublishSources[0] != "camera" || claims.Video.CanPublishSources[1] != "microphone" {
+			t.Errorf("expected canPublishSources [camera microphone], got %v", claims.Video.CanPublishSources)
 		}
 	})
 
@@ -177,4 +218,60 @@ func TestTokenSigner_CreateServerToken(t *testing.T) {
 	if claims.Exp-claims.Nbf > int64((10 * time.Minute).Seconds()) {
 		t.Errorf("expected short server token TTL, got %ds", claims.Exp-claims.Nbf)
 	}
+}
+
+func TestTokenSigner_CreateRoomAdminToken(t *testing.T) {
+	apiKey := "devkey"
+	apiSecret := "secret123456789012345678901234567890"
+	signer := livekit.NewTokenSigner(apiKey, apiSecret, 1*time.Hour)
+
+	t.Run("mints room-scoped roomAdmin token", func(t *testing.T) {
+		tokenStr, err := signer.CreateRoomAdminToken(context.Background(), "abc-defg-hij")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		parts := strings.Split(tokenStr, ".")
+		if len(parts) != 3 {
+			t.Fatalf("expected 3 JWT parts, got %d", len(parts))
+		}
+
+		claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			t.Fatalf("failed to decode claims: %v", err)
+		}
+
+		var claims struct {
+			Iss   string `json:"iss"`
+			Sub   string `json:"sub"`
+			Video struct {
+				Room       string `json:"room"`
+				RoomAdmin  bool   `json:"roomAdmin"`
+				RoomCreate bool   `json:"roomCreate"`
+				RoomJoin   bool   `json:"roomJoin"`
+			} `json:"video"`
+		}
+		if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+			t.Fatalf("failed to unmarshal claims: %v", err)
+		}
+
+		if claims.Iss != apiKey {
+			t.Errorf("expected iss %s, got %s", apiKey, claims.Iss)
+		}
+		if claims.Sub != "" {
+			t.Errorf("expected empty sub, got %s", claims.Sub)
+		}
+		if claims.Video.Room != "abc-defg-hij" || !claims.Video.RoomAdmin {
+			t.Errorf("expected roomAdmin=true for room abc-defg-hij, got %+v", claims.Video)
+		}
+		if claims.Video.RoomJoin {
+			t.Errorf("expected roomJoin=false for server token")
+		}
+	})
+
+	t.Run("rejects empty room name", func(t *testing.T) {
+		if _, err := signer.CreateRoomAdminToken(context.Background(), ""); err == nil {
+			t.Fatal("expected error for empty room")
+		}
+	})
 }

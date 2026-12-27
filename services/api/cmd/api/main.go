@@ -12,7 +12,10 @@ import (
 
 	"kizuna/api/internal/auth"
 	"kizuna/api/internal/config"
+	"kizuna/api/internal/email"
 	handler "kizuna/api/internal/handler/http"
+	"kizuna/api/internal/invitation"
+	"kizuna/api/internal/meetingclient"
 	"kizuna/api/internal/repository"
 )
 
@@ -41,10 +44,18 @@ func main() {
 
 	db, err := repository.NewDB(ctx, cfg.DSN())
 	if err != nil {
+		if cfg.Env == "production" {
+			logger.Error("database pool initialization failed", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
 		logger.Warn("database pool initialization warning", slog.String("error", err.Error()))
 	} else {
 		defer db.Close()
 		if err := db.EnsureSchema(ctx); err != nil {
+			if cfg.Env == "production" {
+				logger.Error("database schema auto-migration failed", slog.String("error", err.Error()))
+				os.Exit(1)
+			}
 			logger.Warn("database schema auto-migration warning", slog.String("error", err.Error()))
 		}
 	}
@@ -68,8 +79,39 @@ func main() {
 		cfg.Env == "production",
 	)
 
+	// Initialize Email transport (SMTP when configured, structured Log fallback in dev)
+	var emailSender email.Sender
+	if cfg.SMTPHost != "" {
+		smtpSender, smtpErr := email.NewSMTPSender(email.SMTPConfig{
+			Host:     cfg.SMTPHost,
+			Port:     cfg.SMTPPort,
+			Username: cfg.SMTPUsername,
+			Password: cfg.SMTPPassword,
+			From:     cfg.SMTPFrom,
+			TLSMode:  email.TLSMode(cfg.SMTPTLSMode),
+		})
+		if smtpErr != nil {
+			logger.Error("failed to initialize SMTP sender", slog.String("error", smtpErr.Error()))
+			os.Exit(1)
+		}
+		emailSender = smtpSender
+		logger.Info("smtp email sender enabled",
+			slog.String("host", cfg.SMTPHost),
+			slog.String("port", cfg.SMTPPort),
+			slog.String("tls_mode", cfg.SMTPTLSMode),
+		)
+	} else {
+		emailSender = email.NewLogSender(logger)
+		logger.Info("smtp not configured; using log email sender")
+	}
+
+	invRepo := repository.NewPostgresInvitationRepository(db)
+	meetingClient := meetingclient.NewHTTPClient(cfg.MeetingServiceURL, nil)
+	invService := invitation.NewService(invRepo, authRepo, meetingClient, emailSender, cfg.FrontendURL, logger)
+	invHandler := handler.NewInvitationHandler(logger, invService)
+
 	// Register routes on standard ServeMux
-	router := handler.NewRouter(logger, db, authHandler)
+	router := handler.NewRouter(logger, db, authHandler, invHandler)
 
 	server := &http.Server{
 		Addr:         ":" + cfg.Port,
@@ -107,6 +149,10 @@ func main() {
 			if closeErr := server.Close(); closeErr != nil {
 				logger.Error("failed to forcibly close server", slog.String("error", closeErr.Error()))
 			}
+		}
+		// Drain in-flight async invitation emails before closing PostgreSQL pool.
+		if err := invService.Shutdown(shutdownCtx); err != nil {
+			logger.Warn("invitation async worker drain timed out", slog.String("error", err.Error()))
 		}
 		logger.Info("api service stopped gracefully")
 	}

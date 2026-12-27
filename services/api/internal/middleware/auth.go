@@ -26,20 +26,20 @@ func CSRFProtection(allowedOrigin string) func(http.Handler) http.Handler {
 			// 1. W3C Fetch Metadata: block cross-site requests immediately
 			secFetchSite := r.Header.Get("Sec-Fetch-Site")
 			if secFetchSite == "cross-site" {
-				http.Error(w, "cross-site request forbidden", http.StatusForbidden)
+				writeMiddlewareJSONError(w, r, http.StatusForbidden, "csrf_forbidden", "cross-site request forbidden")
 				return
 			}
 
 			// 2. Strict Origin check when Origin header is present
 			origin := r.Header.Get("Origin")
 			if origin != "" && allowedOrigin != "" && origin != allowedOrigin {
-				http.Error(w, "invalid request origin", http.StatusForbidden)
+				writeMiddlewareJSONError(w, r, http.StatusForbidden, "invalid_origin", "invalid request origin")
 				return
 			}
 
 			// 3. Custom Header Enforcement (forces CORS preflight from browsers)
 			if r.Header.Get("X-Requested-With") == "" && r.Header.Get("X-Kizuna-Client") == "" {
-				http.Error(w, "missing required client header", http.StatusBadRequest)
+				writeMiddlewareJSONError(w, r, http.StatusBadRequest, "missing_client_header", "missing required client header")
 				return
 			}
 
@@ -54,13 +54,13 @@ func RequireAuth(signer auth.Signer) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tokenStr := ExtractToken(r)
 			if tokenStr == "" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				writeMiddlewareJSONError(w, r, http.StatusUnauthorized, "unauthorized", "authentication required")
 				return
 			}
 
 			claims, err := signer.Verify(tokenStr)
 			if err != nil {
-				http.Error(w, "invalid or expired access token", http.StatusUnauthorized)
+				writeMiddlewareJSONError(w, r, http.StatusUnauthorized, "unauthorized", "invalid or expired access token")
 				return
 			}
 

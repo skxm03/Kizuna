@@ -38,7 +38,12 @@ func setupTestServer() (http.Handler, string, []byte) {
 	jwtSecret := []byte("test-jwt-secret-32-bytes-long!")
 	repo := repository.NewMemoryRepository()
 	tokenSigner := livekit.NewTokenSigner("test-lk-key", "test-lk-secret", 1*time.Hour)
-	meetingSvc := service.NewMeetingService(repo, tokenSigner, "wss://livekit.kizuna.local")
+	meetingSvc := service.NewMeetingService(
+		repo,
+		tokenSigner,
+		"wss://livekit.kizuna.local",
+		service.WithRealtimeSecret(jwtSecret),
+	)
 
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	router := handler.NewMeetingRouter(logger, meetingSvc, jwtSecret)
@@ -145,8 +150,9 @@ func TestMeetingHandler(t *testing.T) {
 		createdMeetingID = res.Meeting.ID
 	})
 
-	t.Run("GET /api/v1/meetings/{id} fetches meeting details", func(t *testing.T) {
+	t.Run("GET /api/v1/meetings/{id} fetches meeting details for authenticated user", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/meetings/"+createdRoomSlug, nil)
+		req.AddCookie(attendeeCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 
@@ -216,7 +222,7 @@ func TestMeetingHandler(t *testing.T) {
 	})
 
 	t.Run("POST /api/v1/meetings/{id}/join allows attendee to join once active", func(t *testing.T) {
-		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/join", "")
+		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/join", `{"name":"Attendee Bob"}`)
 		req.AddCookie(attendeeCookie)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
@@ -226,35 +232,26 @@ func TestMeetingHandler(t *testing.T) {
 		}
 
 		var res struct {
-			Role  string `json:"role"`
-			Token string `json:"token"`
+			Role          string `json:"role"`
+			Token         string `json:"token"`
+			RealtimeToken string `json:"realtime_token"`
 		}
 		_ = json.NewDecoder(rr.Body).Decode(&res)
 		if res.Role != "attendee" {
 			t.Errorf("expected role attendee, got %s", res.Role)
 		}
+		if res.RealtimeToken == "" {
+			t.Errorf("expected non-empty realtime_token")
+		}
 	})
 
-	t.Run("POST /api/v1/meetings/{id}/join allows unauthenticated guest with name", func(t *testing.T) {
+	t.Run("POST /api/v1/meetings/{id}/join rejects unauthenticated guest (ADR 0004)", func(t *testing.T) {
 		req := newPost("/api/v1/meetings/"+createdRoomSlug+"/join", `{"name":"Guest Elena"}`)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200 OK for guest, got %d. Body: %s", rr.Code, rr.Body.String())
-		}
-
-		var res struct {
-			Role            string `json:"role"`
-			ParticipantName string `json:"participant_name"`
-			Token           string `json:"token"`
-		}
-		_ = json.NewDecoder(rr.Body).Decode(&res)
-		if res.Role != "attendee" {
-			t.Errorf("expected role attendee, got %s", res.Role)
-		}
-		if res.ParticipantName != "Guest Elena" {
-			t.Errorf("expected participant_name 'Guest Elena', got %s", res.ParticipantName)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 Unauthorized for guest, got %d. Body: %s", rr.Code, rr.Body.String())
 		}
 	})
 
@@ -288,6 +285,184 @@ func TestMeetingHandler(t *testing.T) {
 
 		if rr.Code != http.StatusGone {
 			t.Fatalf("expected 410 Gone, got %d", rr.Code)
+		}
+	})
+}
+
+func TestMeetingHandler_HostControls(t *testing.T) {
+	router, _, jwtSecret := setupTestServer()
+
+	hostID := "11111111-1111-4111-8111-111111111111"
+	attID := "22222222-2222-4222-8222-222222222222"
+	hostCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(hostID, jwtSecret)}
+	attCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(attID, jwtSecret)}
+
+	newReq := func(method, target, body string) *http.Request {
+		var r io.Reader
+		if body != "" {
+			r = bytes.NewBufferString(body)
+		}
+		req := httptest.NewRequest(method, target, r)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Kizuna-Client", "web")
+		return req
+	}
+
+	// Create and activate meeting
+	createReq := newReq(http.MethodPost, "/api/v1/meetings", `{"title":"Board Sync"}`)
+	createReq.AddCookie(hostCookie)
+	rrCreate := httptest.NewRecorder()
+	router.ServeHTTP(rrCreate, createReq)
+	var created struct {
+		Meeting struct {
+			RoomName         string `json:"room_name"`
+			AllowScreenShare bool   `json:"allow_screen_share"`
+		} `json:"meeting"`
+	}
+	_ = json.NewDecoder(rrCreate.Body).Decode(&created)
+	slug := created.Meeting.RoomName
+	if !created.Meeting.AllowScreenShare {
+		t.Fatalf("expected created meeting allow_screen_share=true")
+	}
+
+	// Mute/remove before host starts meeting must return 409 Conflict (meeting_not_active)
+	t.Run("mute and remove reject scheduled (non-active) meeting with 409", func(t *testing.T) {
+		reqMute := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/"+attID+"/mute", "")
+		reqMute.AddCookie(hostCookie)
+		rrMute := httptest.NewRecorder()
+		router.ServeHTTP(rrMute, reqMute)
+		if rrMute.Code != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict for mute on scheduled meeting, got %d", rrMute.Code)
+		}
+
+		reqRem := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/"+attID+"/remove", "")
+		reqRem.AddCookie(hostCookie)
+		rrRem := httptest.NewRecorder()
+		router.ServeHTTP(rrRem, reqRem)
+		if rrRem.Code != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict for remove on scheduled meeting, got %d", rrRem.Code)
+		}
+	})
+
+	joinHost := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/join", "")
+	joinHost.AddCookie(hostCookie)
+	router.ServeHTTP(httptest.NewRecorder(), joinHost)
+
+	t.Run("PATCH settings forbids non-host, validates payload, and updates policy for host", func(t *testing.T) {
+		reqAtt := newReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{"allow_screen_share":false}`)
+		reqAtt.AddCookie(attCookie)
+		rrAtt := httptest.NewRecorder()
+		router.ServeHTTP(rrAtt, reqAtt)
+		if rrAtt.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for non-host, got %d", rrAtt.Code)
+		}
+
+		reqBad := newReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{}`)
+		reqBad.AddCookie(hostCookie)
+		rrBad := httptest.NewRecorder()
+		router.ServeHTTP(rrBad, reqBad)
+		if rrBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for missing allow_screen_share, got %d", rrBad.Code)
+		}
+
+		reqUnknown := newReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{"allow_screen_share":false,"extra":true}`)
+		reqUnknown.AddCookie(hostCookie)
+		rrUnknown := httptest.NewRecorder()
+		router.ServeHTTP(rrUnknown, reqUnknown)
+		if rrUnknown.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for unknown JSON field, got %d", rrUnknown.Code)
+		}
+
+		reqOK := newReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{"allow_screen_share":false}`)
+		reqOK.AddCookie(hostCookie)
+		rrOK := httptest.NewRecorder()
+		router.ServeHTTP(rrOK, reqOK)
+		if rrOK.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", rrOK.Code, rrOK.Body.String())
+		}
+		var res struct {
+			Meeting struct {
+				AllowScreenShare bool `json:"allow_screen_share"`
+			} `json:"meeting"`
+		}
+		_ = json.NewDecoder(rrOK.Body).Decode(&res)
+		if res.Meeting.AllowScreenShare {
+			t.Errorf("expected allow_screen_share=false")
+		}
+	})
+
+	t.Run("POST mute enforces host auth, UUID target, and rejects targeting self", func(t *testing.T) {
+		reqAtt := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/"+hostID+"/mute", "")
+		reqAtt.AddCookie(attCookie)
+		rrAtt := httptest.NewRecorder()
+		router.ServeHTTP(rrAtt, reqAtt)
+		if rrAtt.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for non-host mute, got %d", rrAtt.Code)
+		}
+
+		reqSelf := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/"+hostID+"/mute", "")
+		reqSelf.AddCookie(hostCookie)
+		rrSelf := httptest.NewRecorder()
+		router.ServeHTTP(rrSelf, reqSelf)
+		if rrSelf.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 when host mutes self, got %d", rrSelf.Code)
+		}
+
+		reqBadUUID := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/not-a-uuid/mute", "")
+		reqBadUUID.AddCookie(hostCookie)
+		rrBadUUID := httptest.NewRecorder()
+		router.ServeHTTP(rrBadUUID, reqBadUUID)
+		if rrBadUUID.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for non-UUID target, got %d", rrBadUUID.Code)
+		}
+
+		reqOK := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/"+attID+"/mute", "")
+		reqOK.AddCookie(hostCookie)
+		rrOK := httptest.NewRecorder()
+		router.ServeHTTP(rrOK, reqOK)
+		if rrOK.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK on host mute, got %d: %s", rrOK.Code, rrOK.Body.String())
+		}
+	})
+
+	t.Run("POST remove permanently blocks removed attendee from rejoining and GET meeting", func(t *testing.T) {
+		reqAtt := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/"+hostID+"/remove", "")
+		reqAtt.AddCookie(attCookie)
+		rrAtt := httptest.NewRecorder()
+		router.ServeHTTP(rrAtt, reqAtt)
+		if rrAtt.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for non-host remove, got %d", rrAtt.Code)
+		}
+
+		reqOK := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/"+attID+"/remove", "")
+		reqOK.AddCookie(hostCookie)
+		rrOK := httptest.NewRecorder()
+		router.ServeHTTP(rrOK, reqOK)
+		if rrOK.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK on remove, got %d: %s", rrOK.Code, rrOK.Body.String())
+		}
+
+		reqGet := httptest.NewRequest(http.MethodGet, "/api/v1/meetings/"+slug, nil)
+		reqGet.AddCookie(attCookie)
+		rrGet := httptest.NewRecorder()
+		router.ServeHTTP(rrGet, reqGet)
+		if rrGet.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden for removed attendee GET meeting, got %d", rrGet.Code)
+		}
+
+		reqRejoin := newReq(http.MethodPost, "/api/v1/meetings/"+slug+"/join", "")
+		reqRejoin.AddCookie(attCookie)
+		rrRejoin := httptest.NewRecorder()
+		router.ServeHTTP(rrRejoin, reqRejoin)
+		if rrRejoin.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden for removed attendee rejoin, got %d", rrRejoin.Code)
+		}
+		var errBody struct {
+			Code string `json:"code"`
+		}
+		_ = json.NewDecoder(rrRejoin.Body).Decode(&errBody)
+		if errBody.Code != "participant_removed" {
+			t.Errorf("expected code participant_removed, got %q", errBody.Code)
 		}
 	})
 }

@@ -1,4 +1,4 @@
-.PHONY: help dev-infra stop-infra dev-backend stop-backend dev-api dev-meeting dev-realtime dev-web test lint build clean
+.PHONY: help dev-infra stop-infra dev-backend stop-backend dev-api dev-meeting dev-realtime dev-web test test-web test-integration test-load test-recovery lint build clean
 
 # Default target
 .DEFAULT_GOAL := help
@@ -46,6 +46,18 @@ test: ## Run unit and integration tests across all Go services
 	$(MAKE) -C services/meeting test
 	@echo "Testing Realtime service..."
 	$(MAKE) -C services/realtime test
+
+test-web: ## Run frontend Node unit tests
+	node --test apps/web/src/lib/api-error.test.js apps/web/src/features/meetings/livekit/chat-state.test.js apps/web/src/features/meetings/livekit/stage-layout.test.js
+
+test-integration: ## Run real-infrastructure cross-service integration tests (requires docker compose up)
+	cd tests/reliability && go test -tags=integration -v -count=1 -timeout=120s ./integration/...
+
+test-load: ## Run k6 load tests at 10, 25, and 40 concurrent participants (requires docker compose up)
+	bash scripts/run-load-tests.sh
+
+test-recovery: ## Run real-infrastructure chaos & recovery tests (requires docker compose up)
+	cd tests/reliability && go test -tags=recovery -v -count=1 -timeout=180s ./recovery/...
 
 lint: ## Run linting and formatting verification across frontend and Go services
 	@echo "Linting Frontend..."

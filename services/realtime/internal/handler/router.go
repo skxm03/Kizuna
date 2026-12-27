@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"bufio"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -18,13 +21,36 @@ func (w *responseWriterInterceptor) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
-// NewRouter registers realtime application routes on standard http.ServeMux.
+// Hijack forwards connection hijacking to the underlying ResponseWriter (required by gorilla/websocket).
+func (w *responseWriterInterceptor) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("underlying ResponseWriter does not implement http.Hijacker")
+	}
+	return h.Hijack()
+}
+
+// Unwrap exposes the underlying ResponseWriter for http.ResponseController.
+func (w *responseWriterInterceptor) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// NewRouter registers health routes on standard http.ServeMux.
 func NewRouter(logger *slog.Logger, pinger pubsub.Pinger) http.Handler {
+	return NewRouterWithWS(logger, pinger, nil)
+}
+
+// NewRouterWithWS registers health probes and WebSocket meeting endpoints.
+func NewRouterWithWS(logger *slog.Logger, pinger pubsub.Pinger, wsHandler http.Handler) http.Handler {
 	mux := http.NewServeMux()
 
 	healthHandler := NewHealthHandler("realtime", pinger)
-	mux.HandleFunc("/health", healthHandler.Health)
-	mux.HandleFunc("/ready", healthHandler.Ready)
+	mux.HandleFunc("GET /health", healthHandler.Health)
+	mux.HandleFunc("GET /ready", healthHandler.Ready)
+
+	if wsHandler != nil {
+		mux.Handle("GET /ws/meetings/{room}", wsHandler)
+	}
 
 	// Wrap mux with request logging and panic recovery
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
