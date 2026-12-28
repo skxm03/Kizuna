@@ -34,9 +34,6 @@ jobs:
           - service: realtime
             context: ./services/realtime
             dockerfile: ./services/realtime/Dockerfile
-          - service: web
-            context: .
-            dockerfile: ./apps/web/Dockerfile
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -113,9 +110,10 @@ jobs:
           SSH_OPTS=(-i ~/.ssh/deploy_key -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes)
           SCP_OPTS=(-i ~/.ssh/deploy_key -P "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes)
 
-          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "mkdir -p '${DEPLOY_DIR}/scripts'"
+          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "mkdir -p '${DEPLOY_DIR}/scripts' '${DEPLOY_DIR}/infrastructure/reverse-proxy'"
 
           scp "${SCP_OPTS[@]}" docker-compose.prod.yml "${VPS_USER}@${VPS_HOST}:${DEPLOY_DIR}/docker-compose.prod.yml"
+          scp "${SCP_OPTS[@]}" infrastructure/reverse-proxy/kizuna-api.nginx.conf "${VPS_USER}@${VPS_HOST}:${DEPLOY_DIR}/infrastructure/reverse-proxy/kizuna-api.nginx.conf"
           scp "${SCP_OPTS[@]}" scripts/backup-postgres.sh "${VPS_USER}@${VPS_HOST}:${DEPLOY_DIR}/scripts/backup-postgres.sh"
 
           # Write .env with 0600 permissions without echoing secrets to logs.

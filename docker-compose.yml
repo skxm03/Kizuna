@@ -160,15 +160,13 @@ services:
         condition: service_healthy
 
   proxy:
-    image: caddy:2-alpine
+    image: nginx:alpine
     container_name: kizuna-proxy
     restart: unless-stopped
-    environment:
-      KIZUNA_DOMAIN: ":80"
     ports:
       - "127.0.0.1:8000:80"
     volumes:
-      - ./infrastructure/reverse-proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infrastructure/reverse-proxy/nginx.dev.conf:/etc/nginx/nginx.conf:ro
     depends_on:
       - api
       - meeting
