@@ -119,9 +119,14 @@ jobs:
           # Write .env with 0600 permissions without echoing secrets to logs.
           printf '%s\n' "$ENV_FILE" | ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "umask 077 && cat > '${DEPLOY_DIR}/.env'"
 
+          # Use an isolated DOCKER_CONFIG so stale ghcr.io creds from other VPS projects
+          # never cause "denied" on public packages and never get overwritten.
           if [ -n "${GHCR_READ_TOKEN:-}" ]; then
-            printf '%s\n' "$GHCR_READ_TOKEN" | ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "docker login ghcr.io -u '${GHCR_OWNER}' --password-stdin"
+            printf '%s\n' "$GHCR_READ_TOKEN" | ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
+              "mkdir -p \"\$HOME/${DEPLOY_DIR}/.docker\" && chmod 700 \"\$HOME/${DEPLOY_DIR}/.docker\" && DOCKER_CONFIG=\"\$HOME/${DEPLOY_DIR}/.docker\" docker login ghcr.io -u '${GHCR_OWNER}' --password-stdin"
+          else
+            ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "rm -rf \"\$HOME/${DEPLOY_DIR}/.docker\" && mkdir -p \"\$HOME/${DEPLOY_DIR}/.docker\""
           fi
 
           ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
-            "chmod +x '${DEPLOY_DIR}/scripts/backup-postgres.sh' && cd '${DEPLOY_DIR}' && GHCR_OWNER='${GHCR_OWNER}' IMAGE_TAG='${IMAGE_TAG}' docker compose -f docker-compose.prod.yml pull && GHCR_OWNER='${GHCR_OWNER}' IMAGE_TAG='${IMAGE_TAG}' docker compose -f docker-compose.prod.yml up -d --remove-orphans && docker image prune -f"
+            "chmod +x '${DEPLOY_DIR}/scripts/backup-postgres.sh' && cd '${DEPLOY_DIR}' && DOCKER_CONFIG=\"\$HOME/${DEPLOY_DIR}/.docker\" GHCR_OWNER='${GHCR_OWNER}' IMAGE_TAG='${IMAGE_TAG}' docker compose -f docker-compose.prod.yml pull && rm -rf \"\$HOME/${DEPLOY_DIR}/.docker\" && GHCR_OWNER='${GHCR_OWNER}' IMAGE_TAG='${IMAGE_TAG}' docker compose -f docker-compose.prod.yml up -d --remove-orphans && docker image prune -f"
