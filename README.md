@@ -102,3 +102,17 @@ kizuna/
 | `make lint` | Runs ESLint and `go vet` across all services |
 | `make build` | Builds frontend bundle and all Go binaries |
 | `make clean` | Removes compiled binaries and build outputs |
+
+---
+
+## 6. Deployment (GitHub Actions -> GHCR -> VPS)
+
+Pushes to `main` first run [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Once CI passes, [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) builds and pushes all 4 images (`api`, `meeting`, `realtime`, `web`) to GHCR and deploys them to `/opt/kizuna` on your VPS via SSH.
+
+**Required GitHub Actions secrets:**
+- `VPS_HOST` — VPS IP or hostname
+- `VPS_USER` — SSH user on the VPS
+- `VPS_SSH_KEY` — private SSH deploy key
+- `ENV_FILE` — full production `.env` contents (see `.env.prod.example`)
+- `GHCR_READ_TOKEN` *(optional)* — PAT with `read:packages` if your GHCR packages are private
+- `VPS_PORT` *(optional)* — SSH port (defaults to `22`)

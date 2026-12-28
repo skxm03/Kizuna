@@ -41,9 +41,7 @@ services:
       start_period: 5s
 
   api:
-    build:
-      context: ./services/api
-      dockerfile: Dockerfile
+    image: ghcr.io/${GHCR_OWNER:-skxm03}/kizuna-api:${IMAGE_TAG:-latest}
     container_name: kizuna-api
     restart: unless-stopped
     logging: *default-logging
@@ -76,9 +74,7 @@ services:
         condition: service_healthy
 
   meeting:
-    build:
-      context: ./services/meeting
-      dockerfile: Dockerfile
+    image: ghcr.io/${GHCR_OWNER:-skxm03}/kizuna-meeting:${IMAGE_TAG:-latest}
     container_name: kizuna-meeting
     restart: unless-stopped
     logging: *default-logging
@@ -108,9 +104,7 @@ services:
         condition: service_healthy
 
   realtime:
-    build:
-      context: ./services/realtime
-      dockerfile: Dockerfile
+    image: ghcr.io/${GHCR_OWNER:-skxm03}/kizuna-realtime:${IMAGE_TAG:-latest}
     container_name: kizuna-realtime
     restart: unless-stopped
     logging: *default-logging
@@ -127,9 +121,7 @@ services:
         condition: service_healthy
 
   web:
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
+    image: ghcr.io/${GHCR_OWNER:-skxm03}/kizuna-web:${IMAGE_TAG:-latest}
     container_name: kizuna-web
     restart: unless-stopped
     logging: *default-logging
