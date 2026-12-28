@@ -107,7 +107,7 @@ kizuna/
 
 ## 6. Deployment (GitHub Actions -> GHCR -> VPS)
 
-Pushes to `main` first run [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Once CI passes, [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) builds and pushes all 4 images (`api`, `meeting`, `realtime`, `web`) to GHCR and deploys them to `/opt/kizuna` on your VPS via SSH.
+Pushes to `main` first run [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Once CI passes, [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) builds and pushes the backend images (`api`, `meeting`, `realtime`) to GHCR and deploys them to `~/kizuna` on your VPS via SSH.
 
 **Required GitHub Actions secrets:**
 - `VPS_HOST` — VPS IP or hostname
