@@ -26,13 +26,13 @@ stop-infra: ## Stop Docker Compose infrastructure
 
 # Individual Backend Services (Local with Air/Go)
 dev-api: ## Run API service locally on port 8080 (uses Air if installed)
-	$(MAKE) -C services/api run
+	cd services/api && if command -v air >/dev/null 2>&1; then air -c .air.toml; else go run ./cmd/api; fi
 
 dev-meeting: ## Run Meeting service locally on port 8081 (uses Air if installed)
-	$(MAKE) -C services/meeting run
+	cd services/meeting && if command -v air >/dev/null 2>&1; then air -c .air.toml; else go run ./cmd/meeting; fi
 
 dev-realtime: ## Run Realtime service locally on port 8082 (uses Air if installed)
-	$(MAKE) -C services/realtime run
+	cd services/realtime && if command -v air >/dev/null 2>&1; then air -c .air.toml; else go run ./cmd/realtime; fi
 
 # Frontend Application
 dev-web: ## Start the Vite frontend development server
@@ -41,11 +41,11 @@ dev-web: ## Start the Vite frontend development server
 # Verification
 test: ## Run unit and integration tests across all Go services
 	@echo "Testing API service..."
-	$(MAKE) -C services/api test
+	cd services/api && go test -v -race ./...
 	@echo "Testing Meeting service..."
-	$(MAKE) -C services/meeting test
+	cd services/meeting && go test -v -race ./...
 	@echo "Testing Realtime service..."
-	$(MAKE) -C services/realtime test
+	cd services/realtime && go test -v -race ./...
 
 test-web: ## Run frontend Node unit tests
 	node --test apps/web/src/lib/api-error.test.js apps/web/src/lib/calendar.test.js apps/web/src/features/meetings/livekit/chat-state.test.js apps/web/src/features/meetings/livekit/stage-layout.test.js
@@ -63,21 +63,21 @@ lint: ## Run linting and formatting verification across frontend and Go services
 	@echo "Linting Frontend..."
 	npm --prefix apps/web run lint
 	@echo "Linting API service..."
-	$(MAKE) -C services/api lint
+	cd services/api && go vet ./...
 	@echo "Linting Meeting service..."
-	$(MAKE) -C services/meeting lint
+	cd services/meeting && go vet ./...
 	@echo "Linting Realtime service..."
-	$(MAKE) -C services/realtime lint
+	cd services/realtime && go vet ./...
 
 build: ## Build frontend assets and backend service binaries
 	@echo "Building Frontend..."
 	npm --prefix apps/web run build
 	@echo "Building API service..."
-	$(MAKE) -C services/api build
+	cd services/api && CGO_ENABLED=0 go build -o bin/api ./cmd/api
 	@echo "Building Meeting service..."
-	$(MAKE) -C services/meeting build
+	cd services/meeting && CGO_ENABLED=0 go build -o bin/meeting ./cmd/meeting
 	@echo "Building Realtime service..."
-	$(MAKE) -C services/realtime build
+	cd services/realtime && CGO_ENABLED=0 go build -o bin/realtime ./cmd/realtime
 
 clean: ## Clean built binaries and temporary artifacts
 	rm -rf services/api/bin services/meeting/bin services/realtime/bin apps/web/dist services/*/tmp

@@ -227,7 +227,7 @@ export function InviteDialog({ meeting, onClose }) {
               rows={3}
               value={rawEmails}
               onChange={(e) => setRawEmails(e.target.value)}
-              placeholder="alice@club.edu, bob@club.edu"
+              placeholder="alice@example.com, bob@example.com"
               className="w-full resize-none border border-[var(--rule-strong)] bg-transparent p-3 font-ui text-sm text-[var(--ink)] placeholder:text-[var(--ink2)]"
             />
             {errorMessage && (

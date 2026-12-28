@@ -250,7 +250,7 @@ func (c *KaelClient) ExchangeAndVerify(ctx context.Context, code, verifier, expe
 		if local, _, ok := strings.Cut(user.Email, "@"); ok && local != "" {
 			user.Name = local
 		} else {
-			user.Name = "DevClub Member"
+			user.Name = "Kizuna User"
 		}
 	}
 

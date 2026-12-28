@@ -1,6 +1,6 @@
-# Kizuna (絆) — Meeting Platform for Student Clubs
+# Kizuna (絆) — Video Meetings & Notes
 
-Kizuna is a video conferencing and collaboration platform designed for student clubs, where real-time meetings, scheduling, host access controls, and Minutes of Meeting (MoM) notes live together.
+Kizuna is a video conferencing and collaboration platform where real-time meetings, scheduling, host access controls, and Minutes of Meeting (MoM) notes live together.
 
 ---
 
@@ -15,7 +15,7 @@ Kizuna is a video conferencing and collaboration platform designed for student c
 - **Quality & Linting**: ESLint flat config, Prettier, Node built-in test runner.
 
 ### Backend Microservices (`services/`)
-- **Language**: Go 1.25+
+- **Language**: Go 1.26+
 - **Architecture**: Three independently deployable Go modules:
   - `services/api` (Port 8080): Kael OIDC auth, sessions, user provisioning, SMTP email & `.ics` meeting invitations.
   - `services/meeting` (Port 8081): Meeting lifecycle, scheduling, host access controls (`open` / `approval`), LiveKit integration, webhooks.
@@ -23,7 +23,7 @@ Kizuna is a video conferencing and collaboration platform designed for student c
 - **Database & Cache**: PostgreSQL 16 (`jackc/pgx/v5`), Redis 7 (`redis/go-redis/v9`).
 
 ### Infrastructure & External Services
-- **Auth Provider**: DevClub Kael OIDC (`https://api.kael.devclubxnst.com`) with confidential PKCE S256, `state`, `nonce`, and RS256 JWKS verification.
+- **Auth Provider**: Kael OIDC (`https://api.kael.devclubxnst.com`) with confidential PKCE S256, `state`, `nonce`, and RS256 JWKS verification.
 - **Media SFU**: LiveKit Cloud.
 - **Local Dev**: Docker Compose (PostgreSQL 16, Redis 7, Mailpit, Caddy reverse proxy).
 - **CI**: GitHub Actions (`.github/workflows/ci.yml`).
@@ -39,23 +39,22 @@ kizuna/
 │   ├── api/                               # Auth, sessions & email invitations (:8080)
 │   ├── meeting/                           # Meeting lifecycle & LiveKit bridge (:8081)
 │   └── realtime/                          # WebSocket chat & control sync (:8082)
-├── packages/contracts/                    # OpenAPI, JSON schemas & realtime event contracts
-├── infrastructure/
-│   ├── docker/                            # Postgres init script
-│   └── reverse-proxy/                     # Caddy reverse proxy config (dev & prod)
+├── infrastructure/reverse-proxy/          # Caddy reverse proxy config (dev & prod)
 ├── docs/                                  # Architecture overview & ADRs
 ├── tests/                                 # Load (k6) and cross-service reliability suites
-├── scripts/                               # Dev & load-test helper scripts
-├── docker-compose.yml                     # Full local stack
+├── scripts/                               # Backup & load-test helper scripts
+├── docker-compose.yml                     # Local dev stack
+├── docker-compose.prod.yml                # Production deployment stack
 ├── Makefile                               # Root orchestration commands
-└── .env.example                           # Environment template
+├── .env.example                           # Local dev environment template
+└── .env.prod.example                      # Production environment template
 ```
 
 ---
 
 ## 3. Prerequisites
 
-- **Go**: `1.24+`
+- **Go**: `1.26+`
 - **Node.js**: `v20+` (`v22` recommended) and `npm v10+`
 - **Docker & Docker Compose**
 

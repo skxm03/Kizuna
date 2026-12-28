@@ -129,8 +129,8 @@ export function LoginPage() {
           <h1 className="font-display -ml-[0.04em] text-[clamp(64px,17vw,260px)] leading-[0.82] font-normal tracking-[-0.04em] text-[var(--on-field)]">
             Kizuna
           </h1>
-          <p className="mt-4 max-w-[30ch] font-ui text-[15px] leading-relaxed font-normal text-[var(--on-field-small)] sm:mt-6 sm:text-[clamp(16px,1.4vw,19px)] lg:mt-8">
-            Meetings and notes for student clubs.
+          <p className="mt-4 font-ui text-[15px] leading-relaxed font-normal text-[var(--on-field-small)] sm:mt-6 sm:text-[clamp(16px,1.4vw,19px)] lg:mt-8">
+            Video meetings and notes, together.
           </p>
         </div>
       </div>
@@ -154,7 +154,7 @@ export function LoginPage() {
           </h2>
 
           <p className="mt-3 text-[15px] leading-relaxed text-[var(--ink2)] sm:mt-4 sm:text-base">
-            Use your DevClub Kael account.
+            Use your Kael account.
           </p>
 
           {errorParam && (

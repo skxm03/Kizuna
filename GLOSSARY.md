@@ -1,6 +1,6 @@
 # Kizuna Domain Glossary
 
-Kizuna is a video conferencing and collaboration platform designed for student clubs, combining real-time audio/video meetings with shared Minutes of Meeting (MoM).
+Kizuna is a video conferencing and collaboration platform combining real-time audio/video meetings with shared Minutes of Meeting (MoM).
 
 ## Language
 

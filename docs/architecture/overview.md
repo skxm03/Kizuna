@@ -1,6 +1,6 @@
 # Kizuna Architecture Overview — Phase 1
 
-This document outlines the system architecture and engineering boundaries for **Kizuna**, a meeting platform designed for student clubs.
+This document outlines the system architecture and engineering boundaries for **Kizuna**, a video conferencing and meeting notes platform.
 
 ## 1. High-Level Architecture
 
@@ -103,9 +103,8 @@ Kizuna is built around modular, independently deployable backend microservices, 
 
 ## 6. Intended Service Communication Boundaries
 
-- During Phase 1, each service remains independently runnable and testable.
+- Each service remains independently runnable and testable.
 - Internal packages within each service are private to that service's Go module and are never imported by another service.
-- High-level interface contracts (OpenAPI specifications, Protobuf definitions, JSON schema definitions) reside centrally under `packages/contracts/`.
 
 ---
 
@@ -113,10 +112,10 @@ Kizuna is built around modular, independently deployable backend microservices, 
 
 Kizuna uses a hybrid authentication design:
 
-- **Identity Provider**: Google OAuth 2.0 with PKCE (RFC 7636). Successful callback auto-provisions user records in PostgreSQL.
+- **Identity Provider**: Kael OIDC with confidential PKCE S256, `state`, `nonce`, and RS256 JWKS ID-token verification. Successful callback auto-provisions user records in PostgreSQL.
 - **Access Tokens**: Short-lived (15 minutes) signed JWTs carrying user IDs. Downstream services (`meeting`, `realtime`) verify signatures offline with a shared HMAC secret.
-- **Refresh Tokens**: 32-byte opaque strings valid for 30 days, rotated on each refresh. PostgreSQL stores SHA-256 hashes in `sessions`. Presenting an already-rotated token outside a 10-second grace window flags breach reuse and revokes the session family.
-- **Cookie Transport**: Stored in `httpOnly` cookies (`__Host-` prefixed in production). Access tokens use `SameSite=Lax`. Refresh tokens use `SameSite=Strict` scoped to `/api/v1/auth`.
+- **Refresh Tokens**: 32-byte opaque strings valid for 30 days, rotated on each refresh with optimistic locking. PostgreSQL stores SHA-256 hashes in `sessions`. Presenting an already-rotated token outside a 10-second grace window flags breach reuse and revokes the session family.
+- **Cookie Transport**: Stored in `httpOnly` cookies (`__Host-access_token` with `Path=/` and `SameSite=Lax`, and `__Secure-refresh_token` with `Path=/api/v1/auth` and `SameSite=Strict` in production).
 - **CSRF Defense**: Mutating endpoints enforce W3C Fetch Metadata (`Sec-Fetch-Site != cross-site`), origin checking, and required `X-Kizuna-Client: web` headers.
 - **Reverse Proxy**: Caddy routes `/api/v1/auth/` and `/api/v1/invitations` to `api:8080`, `/api/v1/meetings/` and `/api/v1/webhooks/livekit` to `meeting:8081`, and `/ws/` to `realtime:8082` under a single origin (with automatic HTTPS and static SPA serving in production).
 

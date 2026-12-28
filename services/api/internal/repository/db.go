@@ -63,7 +63,7 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(728391001)`); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(728391000)`); err != nil {
 		return fmt.Errorf("failed to acquire schema advisory lock: %w", err)
 	}
 

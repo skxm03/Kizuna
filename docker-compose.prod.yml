@@ -18,7 +18,6 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-kizuna}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./infrastructure/docker/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kizuna} -d ${POSTGRES_DB:-kizuna}"]
       interval: 10s
