@@ -19,7 +19,39 @@ var (
 	ErrUnauthorized           = errors.New("unauthorized")
 	ErrForbidden              = errors.New("forbidden: caller is not host")
 	ErrInvalidInput           = errors.New("invalid input")
+	ErrTooManyMeetings        = errors.New("maximum open meetings limit reached")
+	ErrApprovalRequired       = errors.New("host approval required to join")
+	ErrJoinDenied             = errors.New("host declined your request to join")
+	ErrTooManyJoinRequests    = errors.New("too many pending join requests")
+	ErrJoinRequestNotFound    = errors.New("join request not found")
 )
+
+// AccessMode controls whether authenticated attendees can enter directly or must request host approval.
+type AccessMode string
+
+const (
+	AccessModeOpen     AccessMode = "open"
+	AccessModeApproval AccessMode = "approval"
+)
+
+// JoinRequestStatus tracks the decision state of a lobby request for an approval-gated meeting.
+type JoinRequestStatus string
+
+const (
+	JoinRequestPending  JoinRequestStatus = "pending"
+	JoinRequestApproved JoinRequestStatus = "approved"
+	JoinRequestDenied   JoinRequestStatus = "denied"
+)
+
+// JoinRequest represents an attendee waiting for host admission into a locked meeting.
+type JoinRequest struct {
+	MeetingID   string            `json:"meeting_id"`
+	UserID      string            `json:"user_id"`
+	DisplayName string            `json:"display_name"`
+	Status      JoinRequestStatus `json:"status"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
 
 // MeetingStatus represents the lifecycle state of a meeting.
 type MeetingStatus string
@@ -39,11 +71,39 @@ type Meeting struct {
 	Status           MeetingStatus `json:"status"`
 	RoomName         string        `json:"room_name"`
 	AllowScreenShare bool          `json:"allow_screen_share"`
+	AccessMode       AccessMode    `json:"access_mode"`
+	ScheduledFor     *time.Time    `json:"scheduled_for,omitempty"`
+	DurationMinutes  int           `json:"duration_minutes,omitempty"`
 	EmptySince       *time.Time    `json:"empty_since,omitempty"`
 	StartedAt        *time.Time    `json:"started_at,omitempty"`
 	EndedAt          *time.Time    `json:"ended_at,omitempty"`
 	CreatedAt        time.Time     `json:"created_at"`
 	UpdatedAt        time.Time     `json:"updated_at"`
+}
+
+// ListMeetingsStatus selects which meeting lifecycle states a list query returns.
+type ListMeetingsStatus string
+
+const (
+	ListStatusAll   ListMeetingsStatus = "all"
+	ListStatusOpen  ListMeetingsStatus = "open"  // scheduled + active
+	ListStatusEnded ListMeetingsStatus = "ended" // ended only
+)
+
+// ListMeetingsFilter controls status filtering and offset pagination for listing a user's meetings.
+type ListMeetingsFilter struct {
+	Status ListMeetingsStatus
+	Limit  int
+	Offset int
+}
+
+// ListMeetingsPage holds a paginated slice of meetings and total matching count.
+type ListMeetingsPage struct {
+	Meetings []*Meeting `json:"meetings"`
+	Total    int        `json:"total"`
+	Limit    int        `json:"limit"`
+	Offset   int        `json:"offset"`
+	HasMore  bool       `json:"has_more"`
 }
 
 // Participant represents a member in a meeting session.

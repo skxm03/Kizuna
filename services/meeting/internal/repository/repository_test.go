@@ -213,9 +213,11 @@ func TestMemoryRepository(t *testing.T) {
 		}
 	})
 
-	t.Run("ExpireStaleScheduledMeetings expires only old scheduled meetings", func(t *testing.T) {
+	t.Run("ExpireStaleScheduledMeetings expires only old scheduled meetings and respects scheduled_for", func(t *testing.T) {
 		oldTime := time.Now().Add(-25 * time.Hour)
 		freshTime := time.Now().Add(-1 * time.Hour)
+		futureSchedule := time.Now().Add(48 * time.Hour)
+		pastSchedule := time.Now().Add(-26 * time.Hour)
 
 		_ = repo.CreateMeeting(ctx, &domain.Meeting{
 			ID: "sched-old", Title: "Old", HostID: "host-1", Status: domain.StatusScheduled, RoomName: "old-room-abc", CreatedAt: oldTime, UpdatedAt: oldTime,
@@ -223,17 +225,97 @@ func TestMemoryRepository(t *testing.T) {
 		_ = repo.CreateMeeting(ctx, &domain.Meeting{
 			ID: "sched-fresh", Title: "Fresh", HostID: "host-1", Status: domain.StatusScheduled, RoomName: "new-room-abc", CreatedAt: freshTime, UpdatedAt: freshTime,
 		})
+		// Created >24h ago, but scheduled 2 days in the future: must NOT expire
+		_ = repo.CreateMeeting(ctx, &domain.Meeting{
+			ID: "sched-future", Title: "Future", HostID: "host-1", Status: domain.StatusScheduled, RoomName: "fut-room-abc", ScheduledFor: &futureSchedule, CreatedAt: oldTime, UpdatedAt: oldTime,
+		})
+		// Scheduled >24h ago: must expire
+		_ = repo.CreateMeeting(ctx, &domain.Meeting{
+			ID: "sched-missed", Title: "Missed", HostID: "host-1", Status: domain.StatusScheduled, RoomName: "mis-room-abc", ScheduledFor: &pastSchedule, CreatedAt: freshTime, UpdatedAt: freshTime,
+		})
 
 		expired, err := repo.ExpireStaleScheduledMeetings(ctx, time.Now().Add(-24*time.Hour), time.Now())
 		if err != nil {
 			t.Fatalf("expire stale scheduled: %v", err)
 		}
-		if len(expired) != 1 || expired[0].ID != "sched-old" {
-			t.Fatalf("expected only sched-old expired, got %+v", expired)
+		if len(expired) != 2 {
+			t.Fatalf("expected 2 expired meetings (sched-old, sched-missed), got %d: %+v", len(expired), expired)
 		}
 		fresh, _ := repo.GetMeetingByID(ctx, "sched-fresh")
 		if fresh.Status != domain.StatusScheduled {
 			t.Errorf("expected sched-fresh to remain scheduled, got %s", fresh.Status)
+		}
+		future, _ := repo.GetMeetingByID(ctx, "sched-future")
+		if future.Status != domain.StatusScheduled {
+			t.Errorf("expected sched-future to remain scheduled, got %s", future.Status)
+		}
+	})
+
+	t.Run("ListMeetingsForUser filters by status and paginates with exact total", func(t *testing.T) {
+		pRepo := repository.NewMemoryRepository()
+		base := time.Now().Add(-10 * time.Hour)
+		for i := 0; i < 5; i++ {
+			endedAt := base.Add(time.Duration(i) * time.Hour)
+			_ = pRepo.CreateMeeting(ctx, &domain.Meeting{
+				ID:        "ended-" + string(rune('a'+i)),
+				Title:     "Past",
+				HostID:    "host-p",
+				Status:    domain.StatusEnded,
+				RoomName:  "end-room-aa" + string(rune('a'+i)),
+				EndedAt:   &endedAt,
+				CreatedAt: endedAt,
+				UpdatedAt: endedAt,
+			})
+		}
+		sched := time.Now().Add(2 * time.Hour)
+		_ = pRepo.CreateMeeting(ctx, &domain.Meeting{
+			ID:           "upcoming-1",
+			Title:        "Upcoming",
+			HostID:       "host-p",
+			Status:       domain.StatusScheduled,
+			RoomName:     "upc-room-aaa",
+			ScheduledFor: &sched,
+			CreatedAt:    time.Now(),
+			UpdatedAt:    time.Now(),
+		})
+		// Unentered instant pre-join draft (status=scheduled, ScheduledFor=nil) must NOT appear in open meetings.
+		_ = pRepo.CreateMeeting(ctx, &domain.Meeting{
+			ID:        "draft-instant-1",
+			Title:     "Abandoned Prejoin",
+			HostID:    "host-p",
+			Status:    domain.StatusScheduled,
+			RoomName:  "drf-room-aaa",
+			CreatedAt: time.Now(),
+			UpdatedAt: time.Now(),
+		})
+		started := time.Now()
+		_ = pRepo.CreateMeeting(ctx, &domain.Meeting{
+			ID:        "live-1",
+			Title:     "Live Now",
+			HostID:    "host-p",
+			Status:    domain.StatusActive,
+			RoomName:  "liv-room-aaa",
+			StartedAt: &started,
+			CreatedAt: started,
+			UpdatedAt: started,
+		})
+
+		active, activeTotal, err := pRepo.ListMeetingsForUser(ctx, "host-p", domain.ListMeetingsFilter{Status: domain.ListStatusOpen, Limit: 10, Offset: 0})
+		if err != nil || activeTotal != 2 || len(active) != 2 || active[0].ID != "live-1" || active[1].ID != "upcoming-1" {
+			t.Fatalf("expected [live-1, upcoming-1] (excluding unentered draft), got total=%d len=%d items=%+v err=%v", activeTotal, len(active), active, err)
+		}
+
+		page1, endedTotal, err := pRepo.ListMeetingsForUser(ctx, "host-p", domain.ListMeetingsFilter{Status: domain.ListStatusEnded, Limit: 2, Offset: 0})
+		if err != nil || endedTotal != 5 || len(page1) != 2 {
+			t.Fatalf("expected page1 len=2 total=5, got len=%d total=%d err=%v", len(page1), endedTotal, err)
+		}
+		if page1[0].ID != "ended-e" || page1[1].ID != "ended-d" {
+			t.Errorf("expected most recently ended first (ended-e, ended-d), got %s, %s", page1[0].ID, page1[1].ID)
+		}
+
+		page3, endedTotal3, err := pRepo.ListMeetingsForUser(ctx, "host-p", domain.ListMeetingsFilter{Status: domain.ListStatusEnded, Limit: 2, Offset: 4})
+		if err != nil || endedTotal3 != 5 || len(page3) != 1 || page3[0].ID != "ended-a" {
+			t.Fatalf("expected page3 [ended-a] total=5, got len=%d total=%d err=%v", len(page3), endedTotal3, err)
 		}
 	})
 }

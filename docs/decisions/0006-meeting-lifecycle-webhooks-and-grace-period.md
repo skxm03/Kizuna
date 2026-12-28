@@ -13,7 +13,7 @@ Primary-source verification (`docs/research/livekit-lifecycle-webhooks.md`) also
 ## Decision
 1. **Bounded Empty-Room Grace Period & Scheduled Expiration (Supersedes ADR 0003 §5):**
    - When an `active` Meeting reaches 0 connected participants, `services/meeting` records `empty_since` in Postgres. If any authorized participant rejoins before `EMPTY_ROOM_GRACE_PERIOD` (default `5m`) elapses, `empty_since` clears and the Meeting stays `active`. If the Host disconnects while Attendees remain, the Meeting stays `active` (the grace timer starts only at 0 total participants).
-   - Unstarted `scheduled` Meetings automatically expire to `ended` after `SCHEDULED_MEETING_TTL` (default `24h`).
+   - Unstarted `scheduled` Meetings automatically expire to `ended` `SCHEDULED_MEETING_TTL` (default `24h`) after `COALESCE(scheduled_for, created_at)`.
 2. **Hybrid LiveKit `CreateRoom` + Postgres Authoritative Sweeper:**
    - When the Host activates a Meeting, `services/meeting` calls best-effort LiveKit `CreateRoom` with `departure_timeout = 60s` (`empty_timeout = 300s`) to prevent SFU Room SID churn during quick refreshes.
    - `services/meeting` runs a periodic background sweeper (default every `30s`) that finds `active` meetings with `empty_since <= NOW() - gracePeriod`. When LiveKit is configured, the sweeper double-checks `ListParticipants` before ending: if `> 0` participants are connected (e.g., a dropped `participant_joined` webhook), it clears `empty_since` and aborts; if LiveKit is transiently unreachable, it skips and retries on the next tick.

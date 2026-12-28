@@ -31,18 +31,18 @@ paths:
         '503':
           description: Service dependencies are unavailable
 
-  /api/v1/auth/google/login:
+  /api/v1/auth/login:
     get:
-      summary: Initiate Google OAuth PKCE flow
-      description: Sets temporary state and PKCE verifier cookies, then redirects to Google authorization screen.
+      summary: Initiate Kael OIDC PKCE flow
+      description: Sets temporary state, nonce, and PKCE verifier cookies, then redirects to Kael's /oidc/authorize endpoint.
       responses:
         '307':
-          description: Redirect to Google authorization server
+          description: Redirect to Kael authorization server
 
-  /api/v1/auth/google/callback:
+  /api/v1/auth/callback:
     get:
-      summary: Complete Google OAuth PKCE flow
-      description: Validates state and verifier, fetches Google userinfo, provisions user, creates session, and sets authentication cookies.
+      summary: Complete Kael OIDC PKCE flow
+      description: Validates state, nonce, and PKCE verifier, exchanges code at Kael /oidc/token, verifies the RS256 ID token against Kael JWKS, provisions user by sub, creates session, and sets authentication cookies.
       parameters:
         - name: code
           in: query
@@ -56,13 +56,7 @@ paths:
             type: string
       responses:
         '307':
-          description: Redirect to frontend application root
-        '400':
-          description: Missing code or invalid state
-        '401':
-          description: Code exchange failed
-        '403':
-          description: Unverified Google email
+          description: Redirect to frontend application root (or /login?error=... on failure)
 
   /api/v1/auth/refresh:
     post:
@@ -93,11 +87,11 @@ paths:
 
   /api/v1/auth/logout:
     post:
-      summary: Revoke session
-      description: Marks session revoked in database and clears authentication cookies.
+      summary: Clear authentication cookies
+      description: Clears Kizuna authentication cookies without revoking the session or calling Kael logout.
       responses:
         '204':
-          description: Session revoked and cookies cleared
+          description: Cookies cleared
 
   /api/v1/auth/me:
     get:

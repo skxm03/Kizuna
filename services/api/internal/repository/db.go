@@ -50,10 +50,21 @@ func (db *DB) Ping(ctx context.Context) error {
 	return db.Pool.Ping(ctx)
 }
 
-// EnsureSchema ensures required database tables and extensions exist on startup.
+// EnsureSchema ensures required database tables and extensions exist on startup,
+// serialized with a Postgres transaction-scoped advisory lock for multi-replica safety.
 func (db *DB) EnsureSchema(ctx context.Context) error {
 	if db == nil || db.Pool == nil {
 		return fmt.Errorf("database connection pool not initialized")
+	}
+
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to start schema transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(728391001)`); err != nil {
+		return fmt.Errorf("failed to acquire schema advisory lock: %w", err)
 	}
 
 	schema := `
@@ -62,12 +73,20 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 
 	CREATE TABLE IF NOT EXISTS users (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		kael_sub VARCHAR(255),
 		email VARCHAR(255) NOT NULL UNIQUE,
 		name VARCHAR(255) NOT NULL,
 		avatar_url TEXT,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 	);
+
+	ALTER TABLE users
+		ADD COLUMN IF NOT EXISTS kael_sub VARCHAR(255);
+
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_users_kael_sub
+		ON users (kael_sub)
+		WHERE kael_sub IS NOT NULL;
 
 	CREATE TABLE IF NOT EXISTS sessions (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -84,6 +103,7 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+	CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 	CREATE INDEX IF NOT EXISTS idx_sessions_previous_token_hash ON sessions(previous_token_hash)
 		WHERE previous_token_hash IS NOT NULL;
 
@@ -129,8 +149,10 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 	CREATE INDEX IF NOT EXISTS idx_invitations_meeting_created_at
 		ON invitations (meeting_id, created_at DESC);
 	`
-	_, err := db.Pool.Exec(ctx, schema)
-	return err
+	if _, err := tx.Exec(ctx, schema); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Close gracefully terminates the connection pool.

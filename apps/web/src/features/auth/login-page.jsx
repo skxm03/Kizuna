@@ -51,25 +51,32 @@ export function LoginPage() {
     setIntroPhase('settled');
   }, []);
 
-  const handleGoogleLogin = () => {
+  const handleKaelLogin = () => {
     if (redirectTarget && redirectTarget !== '/') {
       savePostLoginRedirect(redirectTarget);
     } else {
       clearPostLoginRedirect();
     }
-    window.location.href = '/api/v1/auth/google/login';
+    const apiBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+    window.location.href = `${apiBase}/api/v1/auth/login`;
   };
 
   const getErrorMessage = (code) => {
     switch (code) {
       case 'unverified_email':
-        return 'Your Google email is not verified yet.';
+        return 'Your Kael account email is not verified yet.';
       case 'session_expired':
         return 'Your session expired. Sign in again.';
       case 'invalid_state':
         return 'Sign-in could not be verified. Try again.';
       case 'access_denied':
-        return 'Google sign-in was cancelled.';
+        return 'Sign-in was cancelled or your account does not have access.';
+      case 'rate_limited':
+        return 'Too many sign-in attempts. Wait a moment and try again.';
+      case 'temporarily_unavailable':
+        return 'Kael is temporarily unavailable. Try again shortly.';
+      case 'auth_not_configured':
+        return 'Sign-in is temporarily unavailable. Contact your administrator.';
       default:
         return 'Sign-in failed. Try again.';
     }
@@ -147,7 +154,7 @@ export function LoginPage() {
           </h2>
 
           <p className="mt-3 text-[15px] leading-relaxed text-[var(--ink2)] sm:mt-4 sm:text-base">
-            Use your university Google account.
+            Use your DevClub Kael account.
           </p>
 
           {errorParam && (
@@ -159,10 +166,10 @@ export function LoginPage() {
           <div className="mt-7 sm:mt-8">
             <button
               type="button"
-              onClick={handleGoogleLogin}
+              onClick={handleKaelLogin}
               className="btn-hanko flex min-h-[56px] w-full cursor-pointer items-center justify-between gap-6 rounded-none bg-[var(--red)] px-6 font-ui text-[16px] font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]"
             >
-              <span>Sign in with Google</span>
+              <span>Sign in with Kael</span>
               <ArrowRight className="btn-hanko-arrow h-5 w-5" />
             </button>
           </div>

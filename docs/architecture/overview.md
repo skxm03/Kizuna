@@ -118,5 +118,5 @@ Kizuna uses a hybrid authentication design:
 - **Refresh Tokens**: 32-byte opaque strings valid for 30 days, rotated on each refresh. PostgreSQL stores SHA-256 hashes in `sessions`. Presenting an already-rotated token outside a 10-second grace window flags breach reuse and revokes the session family.
 - **Cookie Transport**: Stored in `httpOnly` cookies (`__Host-` prefixed in production). Access tokens use `SameSite=Lax`. Refresh tokens use `SameSite=Strict` scoped to `/api/v1/auth`.
 - **CSRF Defense**: Mutating endpoints enforce W3C Fetch Metadata (`Sec-Fetch-Site != cross-site`), origin checking, and required `X-Kizuna-Client: web` headers.
-- **Reverse Proxy**: Nginx routes `/api/v1/auth/` to `api:8080`, `/api/v1/meetings/` to `meeting:8081`, and `/ws/` to `realtime:8082` under a single origin.
+- **Reverse Proxy**: Caddy routes `/api/v1/auth/` and `/api/v1/invitations` to `api:8080`, `/api/v1/meetings/` and `/api/v1/webhooks/livekit` to `meeting:8081`, and `/ws/` to `realtime:8082` under a single origin (with automatic HTTPS and static SPA serving in production).
 

@@ -1,0 +1,13 @@
+.git
+.gitignore
+.agents
+.env
+.env.*
+!.env.example
+!.env.prod.example
+**/node_modules
+apps/web/dist
+services/*/bin
+services/*/tmp
+*.log
+.DS_Store

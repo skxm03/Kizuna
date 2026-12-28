@@ -215,6 +215,12 @@ func TestInvitationService_LifecycleAndAsyncDispatch(t *testing.T) {
 	if len(sentAfterResend) != 2 {
 		t.Fatalf("expected 2 total sent emails after resend+shutdown, got %d", len(sentAfterResend))
 	}
+	if sentAfterResend[0].Sequence != 0 {
+		t.Errorf("expected initial invite sequence 0, got %d", sentAfterResend[0].Sequence)
+	}
+	if sentAfterResend[1].Sequence < 1 {
+		t.Errorf("expected resent invite sequence >= 1, got %d", sentAfterResend[1].Sequence)
+	}
 	brokenToken := extractToken(sentAfterResend[1].InviteLink)
 
 	// Revoke broken@example.com and verify Accept rejects with ErrInvitationRevoked
@@ -231,5 +237,37 @@ func TestInvitationService_LifecycleAndAsyncDispatch(t *testing.T) {
 	mc.mu.Unlock()
 	if _, err := svc.Accept(ctx, attendeeID, "tok", aliceToken); !errors.Is(err, domain.ErrMeetingEnded) {
 		t.Fatalf("expected ErrMeetingEnded when meeting ended, got %v", err)
+	}
+}
+
+func TestInvitationService_EnforcesPerHostHourlyQuota(t *testing.T) {
+	ctx := context.Background()
+	repo := repository.NewMemoryInvitationRepository()
+	hostID := "11111111-1111-4111-8111-111111111111"
+	meetingID := "33333333-3333-4333-8333-333333333333"
+	mc := &fakeMeetingClient{meetings: map[string]*meetingclient.MeetingInfo{
+		meetingID: {ID: meetingID, Title: "Sync", RoomName: "abc-defg-hij", HostID: hostID, Status: "scheduled"},
+	}}
+	svc := invitation.NewService(repo, nil, mc, nil, "http://localhost:5173", nil)
+	defer func() { _ = svc.Shutdown(context.Background()) }()
+
+	// 5 batches of 20 = 100 emails hits MaxInvitesPerHostPerHour
+	for batch := 0; batch < 5; batch++ {
+		emails := make([]string, 20)
+		for i := 0; i < 20; i++ {
+			emails[i] = string(rune('a'+batch)) + string(rune('a'+i)) + "@example.com"
+		}
+		if _, err := svc.CreateBatch(ctx, hostID, "tok", meetingID, emails); err != nil {
+			t.Fatalf("batch %d unexpected error: %v", batch, err)
+		}
+	}
+
+	// 101st email must be rate limited (even on a separate meeting)
+	meetingID2 := "44444444-4444-4444-8444-444444444444"
+	mc.mu.Lock()
+	mc.meetings[meetingID2] = &meetingclient.MeetingInfo{ID: meetingID2, Title: "Sync 2", RoomName: "xyz-abcd-efg", HostID: hostID, Status: "scheduled"}
+	mc.mu.Unlock()
+	if _, err := svc.CreateBatch(ctx, hostID, "tok", meetingID2, []string{"over@example.com"}); !errors.Is(err, domain.ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited on 101st invite in rolling hour, got %v", err)
 	}
 }

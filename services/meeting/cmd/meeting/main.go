@@ -196,10 +196,12 @@ func main() {
 				logger.Error("failed to forcibly close server", slog.String("error", closeErr.Error()))
 			}
 		}
-		// Wait for any in-flight lifecycle sweep to finish before deferred db/redis closes.
+		// Give any in-flight lifecycle sweep its own post-HTTP drain window before deferred db/redis closes.
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer drainCancel()
 		select {
 		case <-sweeperDone:
-		case <-shutdownCtx.Done():
+		case <-drainCtx.Done():
 			logger.Warn("timed out waiting for lifecycle sweeper to finish")
 		}
 		logger.Info("meeting service stopped gracefully")

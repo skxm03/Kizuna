@@ -21,12 +21,20 @@ func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
 	return &PostgresRepository{pool: pool}
 }
 
-const meetingSelectColumns = `id, title, description, host_id, room_name, status, allow_screen_share, empty_since, started_at, ended_at, created_at, updated_at`
+const meetingSelectColumns = `id, title, description, host_id, room_name, status, allow_screen_share, access_mode, scheduled_for, duration_minutes, empty_since, started_at, ended_at, created_at, updated_at`
 
 func (r *PostgresRepository) CreateMeeting(ctx context.Context, m *domain.Meeting) error {
+	duration := m.DurationMinutes
+	if duration <= 0 {
+		duration = 60
+	}
+	accessMode := m.AccessMode
+	if accessMode == "" {
+		accessMode = domain.AccessModeOpen
+	}
 	query := `
-		INSERT INTO meetings (id, title, description, host_id, room_name, status, allow_screen_share, empty_since, started_at, ended_at, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		INSERT INTO meetings (id, title, description, host_id, room_name, status, allow_screen_share, access_mode, scheduled_for, duration_minutes, empty_since, started_at, ended_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 	`
 	_, err := r.pool.Exec(ctx, query,
 		m.ID,
@@ -36,6 +44,9 @@ func (r *PostgresRepository) CreateMeeting(ctx context.Context, m *domain.Meetin
 		m.RoomName,
 		string(m.Status),
 		m.AllowScreenShare,
+		string(accessMode),
+		m.ScheduledFor,
+		duration,
 		m.EmptySince,
 		m.StartedAt,
 		m.EndedAt,
@@ -51,6 +62,7 @@ func (r *PostgresRepository) CreateMeeting(ctx context.Context, m *domain.Meetin
 func scanMeetingRow(row pgx.Row) (*domain.Meeting, error) {
 	var m domain.Meeting
 	var statusStr string
+	var accessModeStr string
 	err := row.Scan(
 		&m.ID,
 		&m.Title,
@@ -59,6 +71,9 @@ func scanMeetingRow(row pgx.Row) (*domain.Meeting, error) {
 		&m.RoomName,
 		&statusStr,
 		&m.AllowScreenShare,
+		&accessModeStr,
+		&m.ScheduledFor,
+		&m.DurationMinutes,
 		&m.EmptySince,
 		&m.StartedAt,
 		&m.EndedAt,
@@ -72,6 +87,11 @@ func scanMeetingRow(row pgx.Row) (*domain.Meeting, error) {
 		return nil, err
 	}
 	m.Status = domain.MeetingStatus(statusStr)
+	if accessModeStr == "" {
+		m.AccessMode = domain.AccessModeOpen
+	} else {
+		m.AccessMode = domain.AccessMode(accessModeStr)
+	}
 	return &m, nil
 }
 
@@ -185,6 +205,30 @@ func (r *PostgresRepository) UpdateScreenSharePolicy(ctx context.Context, id str
 	return nil
 }
 
+func (r *PostgresRepository) UpdateAccessMode(ctx context.Context, id string, mode domain.AccessMode) error {
+	query := `
+		UPDATE meetings
+		SET access_mode = $2,
+		    updated_at = NOW()
+		WHERE id = $1 AND status <> 'ended'
+	`
+	res, err := r.pool.Exec(ctx, query, id, string(mode))
+	if err != nil {
+		return fmt.Errorf("failed to update access mode: %w", err)
+	}
+	if res.RowsAffected() == 0 {
+		m, lookupErr := r.GetMeetingByID(ctx, id)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if m.Status == domain.StatusEnded {
+			return domain.ErrMeetingEnded
+		}
+		return domain.ErrMeetingNotFound
+	}
+	return nil
+}
+
 func (r *PostgresRepository) RecordParticipantJoin(ctx context.Context, p *domain.Participant) error {
 	query := `
 		INSERT INTO participants (id, meeting_id, user_id, role, joined_at, left_at)
@@ -195,6 +239,18 @@ func (r *PostgresRepository) RecordParticipantJoin(ctx context.Context, p *domai
 		return fmt.Errorf("failed to insert participant: %w", err)
 	}
 	return nil
+}
+
+func (r *PostgresRepository) HasParticipantJoined(ctx context.Context, meetingID, userID string) (bool, error) {
+	var exists bool
+	err := r.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM participants WHERE meeting_id = $1 AND user_id = $2)`,
+		meetingID, userID,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("failed to check participant history: %w", err)
+	}
+	return exists, nil
 }
 
 func (r *PostgresRepository) RecordParticipantLeave(ctx context.Context, meetingID, userID string, leftAt time.Time) error {
@@ -251,6 +307,99 @@ func (r *PostgresRepository) IsParticipantRemoved(ctx context.Context, meetingID
 		return false, fmt.Errorf("failed to check participant removal: %w", err)
 	}
 	return exists, nil
+}
+
+func (r *PostgresRepository) GetJoinRequest(ctx context.Context, meetingID, userID string) (*domain.JoinRequest, error) {
+	var req domain.JoinRequest
+	var statusStr string
+	err := r.pool.QueryRow(ctx,
+		`SELECT meeting_id, user_id, display_name, status, created_at, updated_at
+		 FROM meeting_join_requests
+		 WHERE meeting_id = $1 AND user_id = $2`,
+		meetingID, userID,
+	).Scan(&req.MeetingID, &req.UserID, &req.DisplayName, &statusStr, &req.CreatedAt, &req.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to query join request: %w", err)
+	}
+	req.Status = domain.JoinRequestStatus(statusStr)
+	return &req, nil
+}
+
+func (r *PostgresRepository) UpsertPendingJoinRequest(ctx context.Context, req *domain.JoinRequest) (bool, error) {
+	res, err := r.pool.Exec(ctx,
+		`INSERT INTO meeting_join_requests (meeting_id, user_id, display_name, status, created_at, updated_at)
+		 VALUES ($1, $2, $3, 'pending', $4, $5)
+		 ON CONFLICT (meeting_id, user_id) DO NOTHING`,
+		req.MeetingID, req.UserID, req.DisplayName, req.CreatedAt, req.UpdatedAt,
+	)
+	if err != nil {
+		return false, fmt.Errorf("failed to insert join request: %w", err)
+	}
+	return res.RowsAffected() > 0, nil
+}
+
+func (r *PostgresRepository) CountPendingJoinRequests(ctx context.Context, meetingID string) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM meeting_join_requests WHERE meeting_id = $1 AND status = 'pending'`,
+		meetingID,
+	).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count pending join requests: %w", err)
+	}
+	return count, nil
+}
+
+func (r *PostgresRepository) ListPendingJoinRequests(ctx context.Context, meetingID string) ([]*domain.JoinRequest, error) {
+	rows, err := r.pool.Query(ctx,
+		`SELECT meeting_id, user_id, display_name, status, created_at, updated_at
+		 FROM meeting_join_requests
+		 WHERE meeting_id = $1 AND status = 'pending'
+		 ORDER BY created_at ASC, user_id ASC`,
+		meetingID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list pending join requests: %w", err)
+	}
+	defer rows.Close()
+
+	var result []*domain.JoinRequest
+	for rows.Next() {
+		var req domain.JoinRequest
+		var statusStr string
+		if err := rows.Scan(&req.MeetingID, &req.UserID, &req.DisplayName, &statusStr, &req.CreatedAt, &req.UpdatedAt); err != nil {
+			return nil, err
+		}
+		req.Status = domain.JoinRequestStatus(statusStr)
+		result = append(result, &req)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (r *PostgresRepository) DecideJoinRequest(ctx context.Context, meetingID, userID, decidedBy string, status domain.JoinRequestStatus, decidedAt time.Time) (*domain.JoinRequest, error) {
+	var req domain.JoinRequest
+	var statusStr string
+	err := r.pool.QueryRow(ctx,
+		`UPDATE meeting_join_requests
+		 SET status = $3, decided_by = $4, decided_at = $5, updated_at = $5
+		 WHERE meeting_id = $1 AND user_id = $2
+		 RETURNING meeting_id, user_id, display_name, status, created_at, updated_at`,
+		meetingID, userID, string(status), decidedBy, decidedAt,
+	).Scan(&req.MeetingID, &req.UserID, &req.DisplayName, &statusStr, &req.CreatedAt, &req.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrJoinRequestNotFound
+		}
+		return nil, fmt.Errorf("failed to decide join request: %w", err)
+	}
+	req.Status = domain.JoinRequestStatus(statusStr)
+	return &req, nil
 }
 
 func (r *PostgresRepository) SetMeetingEmptySince(ctx context.Context, meetingID string, emptySince *time.Time) error {
@@ -350,7 +499,7 @@ func (r *PostgresRepository) ExpireStaleScheduledMeetings(ctx context.Context, c
 		WHERE id IN (
 		    SELECT id FROM meetings
 		    WHERE status = 'scheduled'
-		      AND created_at <= $1
+		      AND COALESCE(scheduled_for, created_at) <= $1
 		    LIMIT 500
 		)
 		RETURNING ` + meetingSelectColumns + `
@@ -391,27 +540,77 @@ func (r *PostgresRepository) PruneOldWebhookEvents(ctx context.Context, olderTha
 	return nil
 }
 
-func (r *PostgresRepository) ListMeetingsForUser(ctx context.Context, userID string, limit int) ([]*domain.Meeting, error) {
-	if limit <= 0 {
-		limit = 20
+func (r *PostgresRepository) CountOpenMeetingsByHost(ctx context.Context, hostID string) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM meetings WHERE host_id = $1 AND status <> 'ended'`,
+		hostID,
+	).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count open meetings: %w", err)
 	}
+	return count, nil
+}
+
+func (r *PostgresRepository) ListMeetingsForUser(ctx context.Context, userID string, filter domain.ListMeetingsFilter) ([]*domain.Meeting, int, error) {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	statusClause := ""
+	orderBy := "ORDER BY created_at DESC, id DESC"
+	switch filter.Status {
+	case domain.ListStatusOpen:
+		// Exclude unentered instant pre-join drafts (status='scheduled' with scheduled_for IS NULL).
+		statusClause = "AND (status = 'active' OR (status = 'scheduled' AND scheduled_for IS NOT NULL))"
+		orderBy = "ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, COALESCE(scheduled_for, created_at) ASC, id ASC"
+	case domain.ListStatusEnded:
+		statusClause = "AND status = 'ended'"
+		orderBy = "ORDER BY COALESCE(ended_at, created_at) DESC, id DESC"
+	}
+
+	whereClause := `
+		WHERE (
+		    host_id = $1
+		    OR (
+		        id IN (SELECT meeting_id FROM participants WHERE user_id = $1)
+		        AND id NOT IN (SELECT meeting_id FROM meeting_removals WHERE user_id = $1)
+		    )
+		)
+		` + statusClause
+
+	var total int
+	countQuery := `SELECT COUNT(*) FROM meetings ` + whereClause
+	if err := r.pool.QueryRow(ctx, countQuery, userID).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("failed to count meetings: %w", err)
+	}
+
+	if total == 0 || offset >= total {
+		return []*domain.Meeting{}, total, nil
+	}
+
 	query := `
 		SELECT ` + meetingSelectColumns + `
 		FROM meetings
-		WHERE host_id = $1
-		   OR (
-		       id IN (SELECT meeting_id FROM participants WHERE user_id = $1)
-		       AND id NOT IN (SELECT meeting_id FROM meeting_removals WHERE user_id = $1)
-		   )
-		ORDER BY created_at DESC
-		LIMIT $2
+		` + whereClause + `
+		` + orderBy + `
+		LIMIT $2 OFFSET $3
 	`
-	rows, err := r.pool.Query(ctx, query, userID, limit)
+	rows, err := r.pool.Query(ctx, query, userID, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list meetings: %w", err)
+		return nil, 0, fmt.Errorf("failed to list meetings: %w", err)
 	}
 	defer rows.Close()
-	return scanMeetingRows(rows)
+	meetings, err := scanMeetingRows(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return meetings, total, nil
 }
 
 func (r *PostgresRepository) GetUserDisplayName(ctx context.Context, userID string) (string, error) {

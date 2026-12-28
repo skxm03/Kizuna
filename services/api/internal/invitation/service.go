@@ -21,13 +21,15 @@ import (
 )
 
 const (
-	MaxBatchSize        = 20
-	MaxActivePerMeeting = 100
-	DefaultInviteTTL    = 7 * 24 * time.Hour
-	defaultWorkerCount  = 5
-	defaultQueueSize    = 128
-	defaultSendTimeout  = 10 * time.Second
-	maxStoredErrorLen   = 200
+	MaxBatchSize             = 20
+	MaxActivePerMeeting      = 100
+	MaxInvitesPerHostPerHour = 100
+	inviteRateWindow         = time.Hour
+	DefaultInviteTTL         = 7 * 24 * time.Hour
+	defaultWorkerCount       = 5
+	defaultQueueSize         = 128
+	defaultSendTimeout       = 10 * time.Second
+	maxStoredErrorLen        = 200
 )
 
 // UserLookup reads the inviting user's display name for outgoing emails.
@@ -63,13 +65,14 @@ type Service struct {
 	logger      *slog.Logger
 	sendTimeout time.Duration
 
-	jobs      chan dispatchJob
-	wg        sync.WaitGroup
-	mu        sync.Mutex
-	closing   bool
-	bgCtx     context.Context
-	bgStop    context.CancelFunc
-	startOnce sync.Once
+	jobs          chan dispatchJob
+	wg            sync.WaitGroup
+	mu            sync.Mutex
+	closing       bool
+	hostSendTimes map[string][]time.Time
+	bgCtx         context.Context
+	bgStop        context.CancelFunc
+	startOnce     sync.Once
 }
 
 // NewService creates an Invitation Service with a fixed bounded async worker pool.
@@ -86,16 +89,17 @@ func NewService(
 	}
 	bgCtx, bgStop := context.WithCancel(context.Background())
 	s := &Service{
-		repo:        repo,
-		users:       users,
-		meetings:    meetings,
-		sender:      sender,
-		frontendURL: strings.TrimRight(strings.TrimSpace(frontendURL), "/"),
-		logger:      logger,
-		sendTimeout: defaultSendTimeout,
-		jobs:        make(chan dispatchJob, defaultQueueSize),
-		bgCtx:       bgCtx,
-		bgStop:      bgStop,
+		repo:          repo,
+		users:         users,
+		meetings:      meetings,
+		sender:        sender,
+		frontendURL:   strings.TrimRight(strings.TrimSpace(frontendURL), "/"),
+		logger:        logger,
+		sendTimeout:   defaultSendTimeout,
+		jobs:          make(chan dispatchJob, defaultQueueSize),
+		hostSendTimes: make(map[string][]time.Time),
+		bgCtx:         bgCtx,
+		bgStop:        bgStop,
 	}
 	s.startWorkers()
 	return s
@@ -197,9 +201,12 @@ func (s *Service) CreateBatch(ctx context.Context, hostUserID, accessToken, meet
 	if len(activeEmails)+netNew > MaxActivePerMeeting {
 		return nil, domain.ErrTooManyInvitations
 	}
+	if !s.allowHostQuota(hostUserID, len(normalized)) {
+		return nil, domain.ErrRateLimited
+	}
 
-	inviterName := s.resolveInviterName(ctx, hostUserID)
-	expiresAt := time.Now().UTC().Add(DefaultInviteTTL)
+	inviterName, inviterEmail := s.resolveInviter(ctx, hostUserID)
+	expiresAt := computeInviteExpiry(meeting.ScheduledFor)
 
 	results := make([]*domain.Invitation, 0, len(normalized))
 	toDispatch := make([]dispatchJob, 0, len(normalized))
@@ -225,17 +232,7 @@ func (s *Service) CreateBatch(ctx context.Context, hostUserID, accessToken, meet
 		results = append(results, saved)
 
 		if shouldDispatch {
-			toDispatch = append(toDispatch, dispatchJob{
-				invitationID: saved.ID,
-				tokenHash:    tokenHash,
-				mail: email.InviteEmail{
-					To:           saved.Email,
-					MeetingTitle: meeting.Title,
-					InviterName:  inviterName,
-					RoomName:     meeting.RoomName,
-					InviteLink:   s.buildInviteLink(rawToken),
-				},
-			})
+			toDispatch = append(toDispatch, s.buildInviteJob(saved.ID, tokenHash, saved.Email, rawToken, inviterName, inviterEmail, meeting, 0))
 		}
 	}
 
@@ -287,26 +284,26 @@ func (s *Service) Resend(ctx context.Context, hostUserID, accessToken, invitatio
 		return nil, domain.ErrInvitationRevoked
 	}
 
+	if !s.allowHostQuota(hostUserID, 1) {
+		return nil, domain.ErrRateLimited
+	}
+
 	rawToken, tokenHash, err := mintInviteToken()
 	if err != nil {
 		return nil, fmt.Errorf("mint invite token: %w", err)
 	}
-	updated, err := s.repo.RotateForResend(ctx, inv.ID, tokenHash, time.Now().UTC().Add(DefaultInviteTTL))
+	updated, err := s.repo.RotateForResend(ctx, inv.ID, tokenHash, computeInviteExpiry(meeting.ScheduledFor))
 	if err != nil {
 		return nil, err
 	}
 
-	s.enqueueSend(ctx, dispatchJob{
-		invitationID: updated.ID,
-		tokenHash:    tokenHash,
-		mail: email.InviteEmail{
-			To:           updated.Email,
-			MeetingTitle: meeting.Title,
-			InviterName:  s.resolveInviterName(ctx, hostUserID),
-			RoomName:     meeting.RoomName,
-			InviteLink:   s.buildInviteLink(rawToken),
-		},
-	})
+	// Strictly bump RFC 5545 SEQUENCE on resend so calendar clients replace the rotated invite link.
+	seq := int(time.Since(inv.CreatedAt).Seconds()) + 1
+	if seq < 1 {
+		seq = 1
+	}
+	inviterName, inviterEmail := s.resolveInviter(ctx, hostUserID)
+	s.enqueueSend(ctx, s.buildInviteJob(updated.ID, tokenHash, updated.Email, rawToken, inviterName, inviterEmail, meeting, seq))
 	return updated, nil
 }
 
@@ -438,15 +435,80 @@ func (s *Service) lookupMeeting(ctx context.Context, meetingIDOrSlug, bearerToke
 	return info, nil
 }
 
-func (s *Service) resolveInviterName(ctx context.Context, userID string) string {
+func (s *Service) resolveInviter(ctx context.Context, userID string) (string, string) {
 	if s.users == nil {
-		return "A Kizuna host"
+		return "A Kizuna host", ""
 	}
 	u, err := s.users.GetUserByID(ctx, userID)
-	if err != nil || u == nil || strings.TrimSpace(u.Name) == "" {
-		return "A Kizuna host"
+	if err != nil || u == nil {
+		return "A Kizuna host", ""
 	}
-	return strings.TrimSpace(u.Name)
+	name := strings.TrimSpace(u.Name)
+	if name == "" {
+		name = "A Kizuna host"
+	}
+	return name, strings.TrimSpace(u.Email)
+}
+
+func (s *Service) allowHostQuota(hostUserID string, count int) bool {
+	if count <= 0 {
+		return true
+	}
+	now := time.Now().UTC()
+	cutoff := now.Add(-inviteRateWindow)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existing := s.hostSendTimes[hostUserID]
+	kept := existing[:0]
+	for _, ts := range existing {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept)+count > MaxInvitesPerHostPerHour {
+		s.hostSendTimes[hostUserID] = kept
+		return false
+	}
+	for i := 0; i < count; i++ {
+		kept = append(kept, now)
+	}
+	s.hostSendTimes[hostUserID] = kept
+	return true
+}
+
+func computeInviteExpiry(scheduledFor *time.Time) time.Time {
+	expiresAt := time.Now().UTC().Add(DefaultInviteTTL)
+	if scheduledFor != nil {
+		if postMeetingExpiry := scheduledFor.UTC().Add(24 * time.Hour); postMeetingExpiry.After(expiresAt) {
+			expiresAt = postMeetingExpiry
+		}
+	}
+	return expiresAt
+}
+
+func (s *Service) buildInviteJob(
+	invitationID, tokenHash, recipientEmail, rawToken, inviterName, inviterEmail string,
+	meeting *meetingclient.MeetingInfo,
+	sequence int,
+) dispatchJob {
+	return dispatchJob{
+		invitationID: invitationID,
+		tokenHash:    tokenHash,
+		mail: email.InviteEmail{
+			To:              recipientEmail,
+			MeetingID:       meeting.ID,
+			MeetingTitle:    meeting.Title,
+			InviterName:     inviterName,
+			InviterEmail:    inviterEmail,
+			RoomName:        meeting.RoomName,
+			InviteLink:      s.buildInviteLink(rawToken),
+			ScheduledFor:    meeting.ScheduledFor,
+			DurationMinutes: meeting.DurationMinutes,
+			Sequence:        sequence,
+		},
+	}
 }
 
 func (s *Service) buildInviteLink(rawToken string) string {

@@ -2,10 +2,12 @@ package http
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,25 +18,31 @@ import (
 
 // UserStore defines user lookup and upsert boundaries for the auth handler.
 type UserStore interface {
-	UpsertUserByEmail(ctx context.Context, email, name, avatarURL string) (*domain.User, error)
+	UpsertUserByKaelSubject(ctx context.Context, sub, email, name, avatarURL string) (*domain.User, error)
 	GetUserByID(ctx context.Context, id string) (*domain.User, error)
 }
 
-// AuthHandler handles authentication routes: Google OAuth, token refresh, and user inspection.
+// AuthHandler handles authentication routes: Kael OIDC, token refresh, cookie-only logout, and user inspection.
 type AuthHandler struct {
 	sessionMgr    *auth.SessionManager
-	googleClient  *auth.GoogleClient
+	kaelClient    *auth.KaelClient
 	userStore     UserStore
 	signer        auth.Signer
 	redirectURL   string
 	allowedOrigin string
 	secureCookie  bool
+	trustProxy    bool
+}
+
+// SetTrustProxy configures whether forwarded IP headers (X-Forwarded-For / X-Real-IP) are trusted.
+func (h *AuthHandler) SetTrustProxy(trust bool) {
+	h.trustProxy = trust
 }
 
 // NewAuthHandler creates a new AuthHandler.
 func NewAuthHandler(
 	sessionMgr *auth.SessionManager,
-	googleClient *auth.GoogleClient,
+	kaelClient *auth.KaelClient,
 	userStore UserStore,
 	signer auth.Signer,
 	redirectURL string,
@@ -46,7 +54,7 @@ func NewAuthHandler(
 	}
 	return &AuthHandler{
 		sessionMgr:    sessionMgr,
-		googleClient:  googleClient,
+		kaelClient:    kaelClient,
 		userStore:     userStore,
 		signer:        signer,
 		redirectURL:   redirectURL,
@@ -60,11 +68,22 @@ func (h *AuthHandler) CSRFMiddleware() func(http.Handler) http.Handler {
 	return middleware.CSRFProtection(h.allowedOrigin)
 }
 
-// HandleGoogleLogin redirects the client to Google's consent screen with state and PKCE verifier cookies.
-func (h *AuthHandler) HandleGoogleLogin(w http.ResponseWriter, r *http.Request) {
+// HandleLogin redirects the browser to Kael's /oidc/authorize endpoint with state, nonce, and PKCE S256 cookies.
+func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	if !h.kaelClient.IsConfigured() {
+		h.redirectLoginError(w, r, "auth_not_configured")
+		return
+	}
+
 	state, err := auth.GenerateRandomToken(32)
 	if err != nil {
 		http.Error(w, "failed to generate oauth state", http.StatusInternalServerError)
+		return
+	}
+
+	nonce, err := auth.GenerateRandomToken(32)
+	if err != nil {
+		http.Error(w, "failed to generate oauth nonce", http.StatusInternalServerError)
 		return
 	}
 
@@ -74,70 +93,90 @@ func (h *AuthHandler) HandleGoogleLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Store state and verifier in temporary 5-minute cookies
-	h.setCookie(w, h.oauthCookieName("oauth_state"), state, "/", 300, http.SameSiteLaxMode)
-	h.setCookie(w, h.oauthCookieName("oauth_verifier"), verifier, "/", 300, http.SameSiteLaxMode)
+	// Store state, nonce, and verifier in temporary 10-minute HttpOnly cookies.
+	h.setCookie(w, h.oauthCookieName("oauth_state"), state, "/", 600, http.SameSiteLaxMode)
+	h.setCookie(w, h.oauthCookieName("oauth_nonce"), nonce, "/", 600, http.SameSiteLaxMode)
+	h.setCookie(w, h.oauthCookieName("oauth_verifier"), verifier, "/", 600, http.SameSiteLaxMode)
 
-	authURL := h.googleClient.AuthURL(state, challenge)
+	authURL := h.kaelClient.AuthURL(state, nonce, challenge)
 	http.Redirect(w, r, authURL, http.StatusTemporaryRedirect)
 }
 
-// HandleGoogleCallback processes the OAuth code redirect, verifies state & PKCE,
-// auto-provisions the user, creates a session, and sets final authentication cookies.
-func (h *AuthHandler) HandleGoogleCallback(w http.ResponseWriter, r *http.Request) {
+// HandleCallback validates Kael callback errors, state, PKCE verifier, and nonce before exchanging
+// the authorization code, verifies the RS256 ID token against Kael JWKS, provisions the user by sub,
+// creates a Kizuna session, and sets authentication cookies.
+func (h *AuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	stateCookie, err := h.getCookie(r, "oauth_state")
-	if err != nil || stateCookie.Value == "" || stateCookie.Value != r.URL.Query().Get("state") {
-		http.Error(w, "invalid or expired oauth state", http.StatusBadRequest)
+	stateCookie, stateErr := h.getCookie(r, "oauth_state")
+	nonceCookie, nonceErr := h.getCookie(r, "oauth_nonce")
+	verifierCookie, verifierErr := h.getCookie(r, "oauth_verifier")
+
+	// Always purge temporary OAuth cookies immediately.
+	h.clearOAuthCookies(w)
+
+	// Check provider error before reading code or calling /oidc/token.
+	if oauthErr := strings.TrimSpace(r.URL.Query().Get("error")); oauthErr != "" {
+		h.redirectLoginError(w, r, normalizeCallbackError(oauthErr))
 		return
 	}
 
-	verifierCookie, err := h.getCookie(r, "oauth_verifier")
-	if err != nil || verifierCookie.Value == "" {
-		http.Error(w, "missing pkce verifier", http.StatusBadRequest)
+	queryState := r.URL.Query().Get("state")
+	if stateErr != nil || stateCookie.Value == "" || queryState == "" ||
+		subtle.ConstantTimeCompare([]byte(stateCookie.Value), []byte(queryState)) != 1 {
+		h.redirectLoginError(w, r, "invalid_state")
 		return
 	}
 
-	// Purge temporary cookies
-	h.clearCookie(w, "__Host-oauth_state", "/")
-	h.clearCookie(w, "oauth_state", "/")
-	h.clearCookie(w, "__Host-oauth_verifier", "/")
-	h.clearCookie(w, "oauth_verifier", "/")
+	if nonceErr != nil || nonceCookie.Value == "" {
+		h.redirectLoginError(w, r, "invalid_state")
+		return
+	}
+
+	if verifierErr != nil || verifierCookie.Value == "" {
+		h.redirectLoginError(w, r, "invalid_state")
+		return
+	}
 
 	code := r.URL.Query().Get("code")
 	if code == "" {
-		http.Error(w, "missing oauth authorization code", http.StatusBadRequest)
+		h.redirectLoginError(w, r, "invalid_state")
 		return
 	}
 
-	googleUser, err := h.googleClient.ExchangeAndFetchUser(ctx, code, verifierCookie.Value)
+	kaelUser, err := h.kaelClient.ExchangeAndVerify(ctx, code, verifierCookie.Value, nonceCookie.Value)
 	if err != nil {
-		if errors.Is(err, auth.ErrEmailNotVerified) {
-			http.Error(w, "unverified email accounts are not permitted", http.StatusForbidden)
-			return
+		switch {
+		case errors.Is(err, auth.ErrEmailNotVerified):
+			h.redirectLoginError(w, r, "unverified_email")
+		case errors.Is(err, auth.ErrNonceMismatch):
+			h.redirectLoginError(w, r, "invalid_state")
+		case errors.Is(err, auth.ErrOAuthRateLimited):
+			h.redirectLoginError(w, r, "rate_limited")
+		case errors.Is(err, auth.ErrOAuthUnavailable):
+			h.redirectLoginError(w, r, "temporarily_unavailable")
+		default:
+			h.redirectLoginError(w, r, "auth_failed")
 		}
-		http.Error(w, "failed to authenticate with google", http.StatusUnauthorized)
 		return
 	}
 
-	// Auto-provision user account (JIT)
-	user, err := h.userStore.UpsertUserByEmail(ctx, googleUser.Email, googleUser.Name, googleUser.Picture)
+	// Provision or update user keyed on immutable Kael sub UUID.
+	user, err := h.userStore.UpsertUserByKaelSubject(ctx, kaelUser.Sub, kaelUser.Email, kaelUser.Name, kaelUser.Picture)
 	if err != nil {
-		http.Error(w, "failed to provision user record", http.StatusInternalServerError)
+		h.redirectLoginError(w, r, "auth_failed")
 		return
 	}
 
-	ip := extractClientIP(r)
+	ip := h.extractClientIP(r)
 	ua := r.UserAgent()
 
 	tokens, err := h.sessionMgr.CreateSession(ctx, user.ID, ua, ip)
 	if err != nil {
-		http.Error(w, "failed to create user session", http.StatusInternalServerError)
+		h.redirectLoginError(w, r, "auth_failed")
 		return
 	}
 
-	// Set hardened authentication cookies
 	h.setAuthCookies(w, tokens)
 	http.Redirect(w, r, h.redirectURL, http.StatusTemporaryRedirect)
 }
@@ -152,7 +191,7 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokens, err := h.sessionMgr.RotateSession(ctx, cookie.Value, r.UserAgent(), extractClientIP(r))
+	tokens, err := h.sessionMgr.RotateSession(ctx, cookie.Value, r.UserAgent(), h.extractClientIP(r))
 	if err != nil {
 		if errors.Is(err, auth.ErrBreachDetected) {
 			h.clearAuthCookies(w)
@@ -178,14 +217,8 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
-// HandleLogout revokes the session in PostgreSQL and purges client cookies.
+// HandleLogout clears Kizuna's client auth cookies without revoking any session or calling Kael logout.
 func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	if cookie, err := h.getCookie(r, "refresh_token"); err == nil && cookie.Value != "" {
-		_ = h.sessionMgr.RevokeSession(ctx, cookie.Value)
-	}
-
 	h.clearAuthCookies(w)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -214,12 +247,34 @@ func (h *AuthHandler) HandleMe(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.userStore.GetUserByID(ctx, claims.UserID)
 	if err != nil {
-		http.Error(w, "user not found", http.StatusNotFound)
+		if errors.Is(err, domain.ErrUserNotFound) {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to load user profile", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"user": user})
+}
+
+func (h *AuthHandler) redirectLoginError(w http.ResponseWriter, r *http.Request, code string) {
+	base := strings.TrimRight(h.redirectURL, "/")
+	if base == "" {
+		base = ""
+	}
+	target := base + "/login?error=" + url.QueryEscape(code)
+	http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+}
+
+func normalizeCallbackError(code string) string {
+	switch code {
+	case "access_denied", "temporarily_unavailable", "rate_limited":
+		return code
+	default:
+		return "auth_failed"
+	}
 }
 
 func (h *AuthHandler) oauthCookieName(baseName string) string {
@@ -238,13 +293,17 @@ func (h *AuthHandler) accessTokenCookieName() string {
 
 func (h *AuthHandler) refreshTokenCookieName() string {
 	if h.secureCookie {
-		return "__Host-refresh_token"
+		// RFC 6265bis: __Host- requires Path=/; use __Secure- so we can scope refresh tokens to /api/v1/auth.
+		return "__Secure-refresh_token"
 	}
 	return "refresh_token"
 }
 
 func (h *AuthHandler) getCookie(r *http.Request, baseName string) (*http.Cookie, error) {
-	// Try prefixed cookie first, then non-prefixed fallback
+	// Try prefixed cookies first (__Secure- / __Host-), then non-prefixed fallback.
+	if c, err := r.Cookie("__Secure-" + baseName); err == nil && c.Value != "" {
+		return c, nil
+	}
 	if c, err := r.Cookie("__Host-" + baseName); err == nil && c.Value != "" {
 		return c, nil
 	}
@@ -260,11 +319,21 @@ func (h *AuthHandler) setAuthCookies(w http.ResponseWriter, tokens auth.AuthToke
 	}
 }
 
+func (h *AuthHandler) clearOAuthCookies(w http.ResponseWriter) {
+	h.clearCookie(w, "__Host-oauth_state", "/", http.SameSiteLaxMode)
+	h.clearCookie(w, "oauth_state", "/", http.SameSiteLaxMode)
+	h.clearCookie(w, "__Host-oauth_nonce", "/", http.SameSiteLaxMode)
+	h.clearCookie(w, "oauth_nonce", "/", http.SameSiteLaxMode)
+	h.clearCookie(w, "__Host-oauth_verifier", "/", http.SameSiteLaxMode)
+	h.clearCookie(w, "oauth_verifier", "/", http.SameSiteLaxMode)
+}
+
 func (h *AuthHandler) clearAuthCookies(w http.ResponseWriter) {
-	h.clearCookie(w, "__Host-access_token", "/")
-	h.clearCookie(w, "access_token", "/")
-	h.clearCookie(w, "__Host-refresh_token", "/api/v1/auth")
-	h.clearCookie(w, "refresh_token", "/api/v1/auth")
+	h.clearCookie(w, "__Host-access_token", "/", http.SameSiteLaxMode)
+	h.clearCookie(w, "access_token", "/", http.SameSiteLaxMode)
+	h.clearCookie(w, "__Secure-refresh_token", "/api/v1/auth", http.SameSiteStrictMode)
+	h.clearCookie(w, "__Host-refresh_token", "/api/v1/auth", http.SameSiteStrictMode)
+	h.clearCookie(w, "refresh_token", "/api/v1/auth", http.SameSiteStrictMode)
 }
 
 func (h *AuthHandler) setCookie(w http.ResponseWriter, name, value, path string, maxAge int, sameSite http.SameSite) {
@@ -279,7 +348,7 @@ func (h *AuthHandler) setCookie(w http.ResponseWriter, name, value, path string,
 	})
 }
 
-func (h *AuthHandler) clearCookie(w http.ResponseWriter, name, path string) {
+func (h *AuthHandler) clearCookie(w http.ResponseWriter, name, path string, sameSite http.SameSite) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    "",
@@ -287,22 +356,25 @@ func (h *AuthHandler) clearCookie(w http.ResponseWriter, name, path string) {
 		MaxAge:   -1,
 		Secure:   h.secureCookie,
 		HttpOnly: true,
+		SameSite: sameSite,
 		Expires:  time.Unix(0, 0),
 	})
 }
 
-func extractClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		ip := strings.TrimSpace(parts[0])
-		if net.ParseIP(ip) != nil {
-			return ip
+func (h *AuthHandler) extractClientIP(r *http.Request) string {
+	if h.trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			ip := strings.TrimSpace(parts[0])
+			if net.ParseIP(ip) != nil {
+				return ip
+			}
 		}
-	}
-	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
-		ip := strings.TrimSpace(xrip)
-		if net.ParseIP(ip) != nil {
-			return ip
+		if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
+			ip := strings.TrimSpace(xrip)
+			if net.ParseIP(ip) != nil {
+				return ip
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

@@ -29,7 +29,7 @@ A room-scoped HS256 JWT minted by the meeting service on join, carrying verified
 _Avoid_: Socket key, chat token
 
 **Meeting Lifecycle**:
-The monotonic state progression of a meeting: `scheduled` → `active` → `ended`. Once `ended`, a meeting is closed permanently; unstarted `scheduled` meetings expire after 24 hours, and `active` meetings end either via Host termination or after the Empty-Room Grace Period elapses.
+The monotonic state progression of a meeting: `scheduled` → `active` → `ended`. Once `ended`, a meeting is closed permanently; unstarted `scheduled` meetings expire 24 hours after their scheduled start time (or creation time if unscheduled), and `active` meetings end either via Host termination or after the Empty-Room Grace Period elapses.
 _Avoid_: Meeting status flow, room states
 
 **Empty-Room Grace Period**:

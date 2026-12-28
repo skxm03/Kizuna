@@ -42,6 +42,7 @@ apiClient.interceptors.response.use(
       !originalRequest.url?.includes('/api/v1/auth/login')
     ) {
       if (isRefreshing) {
+        originalRequest._retry = true;
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject });
         })
@@ -58,6 +59,14 @@ apiClient.interceptors.response.use(
         return apiClient(originalRequest);
       } catch (refreshErr) {
         processQueue(refreshErr);
+        const isInitialAuthProbe = originalRequest.url?.includes('/api/v1/auth/me');
+        if (
+          !isInitialAuthProbe &&
+          typeof window !== 'undefined' &&
+          !window.location.pathname.startsWith('/login')
+        ) {
+          window.location.assign('/login?error=session_expired');
+        }
         return Promise.reject(refreshErr);
       } finally {
         isRefreshing = false;

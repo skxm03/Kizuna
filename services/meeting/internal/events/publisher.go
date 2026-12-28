@@ -13,10 +13,13 @@ import (
 )
 
 const (
-	TypeParticipantMuted   = "control.participant_muted"
-	TypeParticipantRemoved = "control.participant_removed"
-	TypeScreenSharePolicy  = "control.screen_share_policy"
-	TypeMeetingEnded       = "control.meeting_ended"
+	TypeParticipantMuted    = "control.participant_muted"
+	TypeParticipantRemoved  = "control.participant_removed"
+	TypeScreenSharePolicy   = "control.screen_share_policy"
+	TypeAccessModePolicy    = "control.access_mode_policy"
+	TypeJoinRequested       = "control.join_requested"
+	TypeJoinRequestResolved = "control.join_request_resolved"
+	TypeMeetingEnded        = "control.meeting_ended"
 
 	roomStateTTLSeconds = 24 * 60 * 60
 )
@@ -35,6 +38,10 @@ type ControlEvent struct {
 	ActorID          string    `json:"actor_id"`
 	TargetID         string    `json:"target_id,omitempty"`
 	AllowScreenShare *bool     `json:"allow_screen_share,omitempty"`
+	AccessMode       string    `json:"access_mode,omitempty"`
+	RequesterID      string    `json:"requester_id,omitempty"`
+	RequesterName    string    `json:"requester_name,omitempty"`
+	Decision         string    `json:"decision,omitempty"`
 	SentAt           time.Time `json:"sent_at"`
 }
 

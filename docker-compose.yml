@@ -1,3 +1,5 @@
+name: kizuna
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -39,7 +41,7 @@ services:
       test: >
         sh -c '
           if [ -n "${REDIS_PASSWORD:-}" ]; then
-            redis-cli -a "${REDIS_PASSWORD:-}" ping | grep PONG
+            REDISCLI_AUTH="${REDIS_PASSWORD}" redis-cli ping | grep PONG
           else
             redis-cli ping | grep PONG
           fi
@@ -83,9 +85,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-kizuna}
       POSTGRES_SSLMODE: disable
       JWT_SECRET: ${JWT_SECRET:-dev-insecure-jwt-secret-replace-in-production-32-bytes}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8080/api/v1/auth/google/callback}
+      KAEL_ISSUER: ${KAEL_ISSUER:-https://api.kael.devclubxnst.com}
+      KAEL_CLIENT_ID: ${KAEL_CLIENT_ID:-}
+      KAEL_CLIENT_SECRET: ${KAEL_CLIENT_SECRET:-}
+      KAEL_REDIRECT_URI: ${KAEL_REDIRECT_URI:-http://localhost:8080/api/v1/auth/callback}
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:5173}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       MEETING_SERVICE_URL: ${MEETING_SERVICE_URL:-http://meeting:8081}
@@ -158,14 +161,15 @@ services:
         condition: service_healthy
 
   proxy:
-    image: nginx:alpine
+    image: caddy:2-alpine
     container_name: kizuna-proxy
     restart: unless-stopped
+    environment:
+      KIZUNA_DOMAIN: ":80"
     ports:
-      - "80:80"
-      - "8000:80"
+      - "127.0.0.1:8000:80"
     volumes:
-      - ./infrastructure/reverse-proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infrastructure/reverse-proxy/Caddyfile:/etc/caddy/Caddyfile:ro
     depends_on:
       - api
       - meeting

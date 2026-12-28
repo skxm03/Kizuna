@@ -31,8 +31,8 @@ func NewRouter(logger *slog.Logger, pinger repository.Pinger, extra ...any) http
 	if ah != nil {
 		csrf := ah.CSRFMiddleware()
 
-		mux.HandleFunc("GET /api/v1/auth/google/login", ah.HandleGoogleLogin)
-		mux.HandleFunc("GET /api/v1/auth/google/callback", ah.HandleGoogleCallback)
+		mux.HandleFunc("GET /api/v1/auth/login", ah.HandleLogin)
+		mux.HandleFunc("GET /api/v1/auth/callback", ah.HandleCallback)
 		mux.Handle("POST /api/v1/auth/refresh", csrf(http.HandlerFunc(ah.HandleRefresh)))
 		mux.Handle("POST /api/v1/auth/logout", csrf(http.HandlerFunc(ah.HandleLogout)))
 		mux.HandleFunc("GET /api/v1/auth/me", ah.HandleMe)

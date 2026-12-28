@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"kizuna/api/internal/auth"
@@ -21,30 +22,78 @@ func NewPostgresAuthRepository(db *DB) *PostgresAuthRepository {
 	return &PostgresAuthRepository{db: db}
 }
 
-// UpsertUserByEmail inserts a new user or updates the name/avatar of an existing user by email.
-func (r *PostgresAuthRepository) UpsertUserByEmail(ctx context.Context, email, name, avatarURL string) (*domain.User, error) {
-	query := `
-		INSERT INTO users (email, name, avatar_url, updated_at)
-		VALUES ($1, $2, $3, NOW())
-		ON CONFLICT (email) DO UPDATE
-		SET name = EXCLUDED.name,
+// UpsertUserByKaelSubject keys user accounts on immutable Kael sub UUID, safely auto-linking
+// an existing unlinked account by verified email before inserting a new user row.
+func (r *PostgresAuthRepository) UpsertUserByKaelSubject(ctx context.Context, sub, email, name, avatarURL string) (*domain.User, error) {
+	sub = strings.TrimSpace(sub)
+	email = strings.ToLower(strings.TrimSpace(email))
+	name = strings.TrimSpace(name)
+	if sub == "" || email == "" {
+		return nil, fmt.Errorf("kael subject and email are required")
+	}
+
+	scanUser := func(row pgx.Row) (*domain.User, error) {
+		var user domain.User
+		err := row.Scan(
+			&user.ID,
+			&user.Email,
+			&user.Name,
+			&user.AvatarURL,
+			&user.CreatedAt,
+			&user.UpdatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		return &user, nil
+	}
+
+	// 1. Existing user already bound to this immutable Kael subject (handles email changes cleanly).
+	if user, err := scanUser(r.db.Pool.QueryRow(ctx, `
+		UPDATE users
+		SET email = $2,
+		    name = $3,
+		    avatar_url = $4,
+		    updated_at = NOW()
+		WHERE kael_sub = $1
+		RETURNING id, email, name, avatar_url, created_at, updated_at
+	`, sub, email, name, avatarURL)); err == nil {
+		return user, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("failed to update user by kael_sub: %w", err)
+	}
+
+	// 2. Auto-link an existing local user by verified email when not yet linked to another Kael subject.
+	if user, err := scanUser(r.db.Pool.QueryRow(ctx, `
+		UPDATE users
+		SET kael_sub = $1,
+		    email = $2,
+		    name = $3,
+		    avatar_url = $4,
+		    updated_at = NOW()
+		WHERE LOWER(email) = LOWER($2) AND (kael_sub IS NULL OR kael_sub = $1)
+		RETURNING id, email, name, avatar_url, created_at, updated_at
+	`, sub, email, name, avatarURL)); err == nil {
+		return user, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("failed to link existing user by email: %w", err)
+	}
+
+	// 3. Provision a new Kizuna user keyed on kael_sub.
+	user, err := scanUser(r.db.Pool.QueryRow(ctx, `
+		INSERT INTO users (kael_sub, email, name, avatar_url, updated_at)
+		VALUES ($1, $2, $3, $4, NOW())
+		ON CONFLICT (kael_sub) WHERE kael_sub IS NOT NULL DO UPDATE
+		SET email = EXCLUDED.email,
+		    name = EXCLUDED.name,
 		    avatar_url = EXCLUDED.avatar_url,
 		    updated_at = NOW()
 		RETURNING id, email, name, avatar_url, created_at, updated_at
-	`
-	var user domain.User
-	err := r.db.Pool.QueryRow(ctx, query, email, name, avatarURL).Scan(
-		&user.ID,
-		&user.Email,
-		&user.Name,
-		&user.AvatarURL,
-		&user.CreatedAt,
-		&user.UpdatedAt,
-	)
+	`, sub, email, name, avatarURL))
 	if err != nil {
-		return nil, fmt.Errorf("failed to upsert user: %w", err)
+		return nil, fmt.Errorf("failed to insert kael user: %w", err)
 	}
-	return &user, nil
+	return user, nil
 }
 
 // GetUserByID fetches a user by their UUID.
@@ -64,7 +113,7 @@ func (r *PostgresAuthRepository) GetUserByID(ctx context.Context, id string) (*d
 		&user.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("user not found: %s", id)
+		return nil, domain.ErrUserNotFound
 	} else if err != nil {
 		return nil, fmt.Errorf("failed to get user: %w", err)
 	}
@@ -127,7 +176,7 @@ func (r *PostgresAuthRepository) FindByTokenHash(ctx context.Context, hash strin
 	return &s, nil
 }
 
-// UpdateSession updates an existing session after token rotation.
+// UpdateSession updates an existing session after token rotation with optimistic locking on rotation_counter.
 func (r *PostgresAuthRepository) UpdateSession(ctx context.Context, s *domain.Session) error {
 	query := `
 		UPDATE sessions
@@ -139,8 +188,11 @@ func (r *PostgresAuthRepository) UpdateSession(ctx context.Context, s *domain.Se
 		    ip_address = $6::inet,
 		    rotation_counter = $7
 		WHERE id = $8
+		  AND rotation_counter = $9
+		  AND revoked_at IS NULL
 	`
 	ipParam := cleanIP(s.IPAddress)
+	expectedCounter := s.RotationCounter - 1
 
 	res, err := r.db.Pool.Exec(ctx, query,
 		s.TokenHash,
@@ -151,14 +203,24 @@ func (r *PostgresAuthRepository) UpdateSession(ctx context.Context, s *domain.Se
 		ipParam,
 		s.RotationCounter,
 		s.ID,
+		expectedCounter,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update session: %w", err)
 	}
 	if res.RowsAffected() == 0 {
-		return auth.ErrSessionNotFound
+		return auth.ErrSessionConflict
 	}
 	return nil
+}
+
+// DeleteExpiredSessions purges sessions whose refresh tokens expired prior to cutoff.
+func (r *PostgresAuthRepository) DeleteExpiredSessions(ctx context.Context) error {
+	if r == nil || r.db == nil || r.db.Pool == nil {
+		return nil
+	}
+	_, err := r.db.Pool.Exec(ctx, `DELETE FROM sessions WHERE expires_at < NOW()`)
+	return err
 }
 
 func cleanIP(raw string) any {

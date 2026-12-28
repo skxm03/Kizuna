@@ -105,7 +105,13 @@ func main() {
 				logger.Error("failed to forcibly close server", slog.String("error", closeErr.Error()))
 			}
 		}
+		// Signal all active WebSocket clients (1001 Going Away) and wait for writePumps to flush Close frames.
 		roomHub.Shutdown()
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer drainCancel()
+		if err := wsServer.Wait(drainCtx); err != nil {
+			logger.Warn("timed out waiting for websocket pumps to drain")
+		}
 		logger.Info("realtime service stopped gracefully")
 	}
 }

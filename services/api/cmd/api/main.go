@@ -64,20 +64,44 @@ func main() {
 	authRepo := repository.NewPostgresAuthRepository(db)
 	tokenSigner := auth.NewTokenSigner([]byte(cfg.JWTSecret), 15*time.Minute)
 	sessionMgr := auth.NewSessionManager(authRepo, tokenSigner, 10*time.Second, 30*24*time.Hour)
-	googleClient := auth.NewGoogleClient(auth.GoogleConfig{
-		ClientID:     cfg.GoogleClientID,
-		ClientSecret: cfg.GoogleClientSecret,
-		RedirectURI:  cfg.GoogleRedirectURI,
+	kaelClient := auth.NewKaelClient(auth.KaelConfig{
+		Issuer:       cfg.KaelIssuer,
+		ClientID:     cfg.KaelClientID,
+		ClientSecret: cfg.KaelClientSecret,
+		RedirectURI:  cfg.KaelRedirectURI,
 	})
 	authHandler := handler.NewAuthHandler(
 		sessionMgr,
-		googleClient,
+		kaelClient,
 		authRepo,
 		tokenSigner,
 		cfg.FrontendURL,
 		cfg.AllowedOrigin,
-		cfg.Env == "production",
+		cfg.Env != "development",
 	)
+	authHandler.SetTrustProxy(cfg.TrustProxy)
+
+	// Periodic cleanup for expired sessions
+	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
+	defer stopCleanup()
+	if db != nil {
+		go func() {
+			ticker := time.NewTicker(6 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-cleanupCtx.Done():
+					return
+				case <-ticker.C:
+					cctx, ccancel := context.WithTimeout(cleanupCtx, 5*time.Second)
+					if err := authRepo.DeleteExpiredSessions(cctx); err != nil {
+						logger.Warn("expired session cleanup failed", slog.String("error", err.Error()))
+					}
+					ccancel()
+				}
+			}
+		}()
+	}
 
 	// Initialize Email transport (SMTP when configured, structured Log fallback in dev)
 	var emailSender email.Sender
@@ -140,6 +164,7 @@ func main() {
 		}
 	case sig := <-shutdownChan:
 		logger.Info("shutdown signal received", slog.String("signal", sig.String()))
+		stopCleanup()
 
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutdownCancel()
@@ -150,8 +175,10 @@ func main() {
 				logger.Error("failed to forcibly close server", slog.String("error", closeErr.Error()))
 			}
 		}
-		// Drain in-flight async invitation emails before closing PostgreSQL pool.
-		if err := invService.Shutdown(shutdownCtx); err != nil {
+		// Give in-flight async invitation emails their own drain window before closing PostgreSQL pool.
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer drainCancel()
+		if err := invService.Shutdown(drainCtx); err != nil {
 			logger.Warn("invitation async worker drain timed out", slog.String("error", err.Error()))
 		}
 		logger.Info("api service stopped gracefully")

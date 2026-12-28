@@ -19,8 +19,8 @@ import {
   MonitorOff,
   MonitorUp,
   MoreHorizontal,
+  PhoneOff,
   RectangleHorizontal,
-  ShieldAlert,
   Users,
   Video,
   VideoOff,
@@ -42,7 +42,7 @@ function DevicePopover({ title, devices, activeDeviceId, onSelect, onClose }) {
     <div
       role="menu"
       aria-label={title}
-      className="kizuna-popover absolute bottom-full left-0 z-30 mb-2 w-64 border border-[var(--rule-strong)] bg-[var(--bg)]"
+      className="kizuna-popover absolute bottom-full left-0 z-30 mb-2 w-64 border border-[var(--rule)] bg-[var(--bg)] shadow-lg"
     >
       <div className="border-b border-[var(--rule)] px-3 py-2">
         <span className="text-xs font-medium text-[var(--ink2)]">{title}</span>
@@ -117,6 +117,7 @@ export function MeetingControls({
   canShareScreen = true,
   isPresenting = false,
   unreadChatCount = 0,
+  pendingJoinCount = 0,
   layoutMode,
   onToggleLayout,
   activeDrawerTab,
@@ -247,11 +248,14 @@ export function MeetingControls({
   };
 
   const drawerButtonClass = (tab) =>
-    `relative flex h-10 cursor-pointer items-center gap-1.5 border px-3 text-xs font-semibold transition-colors ${
+    `relative flex h-10 cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors ${
       activeDrawerTab === tab
-        ? 'border-[var(--red)] bg-[var(--red)] text-white'
-        : 'border-[var(--rule)] bg-[var(--bg)] text-[var(--ink)] hover:border-[var(--rule-strong)] hover:bg-[var(--s1)]'
+        ? 'bg-[var(--s1)] text-[var(--ink)] after:absolute after:right-0 after:bottom-0 after:left-0 after:h-[2px] after:bg-[var(--red)]'
+        : 'bg-transparent text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)]'
     }`;
+
+  const mutedSurfaceClass =
+    'bg-[color-mix(in_srgb,var(--red)_14%,var(--s1))] text-[var(--red-text)] hover:bg-[color-mix(in_srgb,var(--red)_22%,var(--s1))]';
 
   return (
     <>
@@ -271,10 +275,10 @@ export function MeetingControls({
             type="button"
             disabled={pendingToggle === 'mic'}
             onClick={handleToggleMic}
-            className={`flex h-12 w-12 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
+            className={`flex h-12 w-12 cursor-pointer items-center justify-center transition-colors disabled:opacity-60 ${
               isMicrophoneEnabled
-                ? 'bg-[var(--bg)] text-[var(--ink)]'
-                : 'border-[var(--red)] bg-[var(--red)] text-white'
+                ? 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
+                : mutedSurfaceClass
             }`}
             aria-label={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
           >
@@ -289,10 +293,10 @@ export function MeetingControls({
             type="button"
             disabled={pendingToggle === 'cam'}
             onClick={handleToggleCam}
-            className={`flex h-12 w-12 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
+            className={`flex h-12 w-12 cursor-pointer items-center justify-center transition-colors disabled:opacity-60 ${
               isCameraEnabled
-                ? 'bg-[var(--bg)] text-[var(--ink)]'
-                : 'border-[var(--red)] bg-[var(--red)] text-white'
+                ? 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
+                : mutedSurfaceClass
             }`}
             aria-label={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
           >
@@ -307,33 +311,45 @@ export function MeetingControls({
             type="button"
             onClick={() =>
               onToggleDrawerTab(
-                activeDrawerTab || (unreadChatCount > 0 ? 'chat' : 'people')
+                activeDrawerTab ||
+                  (pendingJoinCount > 0
+                    ? 'people'
+                    : unreadChatCount > 0
+                      ? 'chat'
+                      : 'people')
               )
             }
-            className={`relative flex h-12 min-w-[56px] cursor-pointer items-center justify-center gap-1.5 border px-3 text-xs font-semibold transition-colors ${
+            className={`relative flex h-12 min-w-[56px] cursor-pointer items-center justify-center gap-1.5 px-3 text-xs font-medium transition-colors ${
               activeDrawerTab
-                ? 'border-[var(--red)] bg-[var(--red)] text-white'
-                : 'border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)]'
+                ? 'bg-[var(--s2)] text-[var(--ink)] after:absolute after:right-0 after:bottom-0 after:left-0 after:h-[2px] after:bg-[var(--red)]'
+                : 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
             }`}
             aria-label="Open participants, chat, and notes"
             aria-pressed={Boolean(activeDrawerTab)}
           >
             <Users className="h-5 w-5" />
             <span className="tabular-nums">{participants.length}</span>
-            {unreadChatCount > 0 && activeDrawerTab !== 'chat' && (
+            {pendingJoinCount > 0 && activeDrawerTab !== 'people' ? (
+              <span
+                aria-label={`${pendingJoinCount} waiting to join`}
+                className="absolute -top-1.5 -right-1.5 bg-[var(--red)] px-1 text-[10px] font-bold tabular-nums text-white"
+              >
+                {pendingJoinCount}
+              </span>
+            ) : unreadChatCount > 0 && activeDrawerTab !== 'chat' ? (
               <span
                 aria-label={`${unreadChatCount} unread chat messages`}
                 className="absolute -top-1.5 -right-1.5 bg-[var(--red)] px-1 text-[10px] font-bold tabular-nums text-white"
               >
                 {unreadChatCount > 99 ? '99+' : unreadChatCount}
               </span>
-            )}
+            ) : null}
           </button>
 
           <button
             type="button"
             onClick={() => setShowMoreSheet(true)}
-            className="flex h-12 w-12 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
+            className="flex h-12 w-12 cursor-pointer items-center justify-center bg-[var(--s1)] text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
             aria-label="More meeting options"
             aria-expanded={showMoreSheet}
           >
@@ -343,7 +359,7 @@ export function MeetingControls({
           <button
             type="button"
             onClick={onLeave}
-            className="flex h-12 cursor-pointer items-center justify-center gap-1.5 bg-[var(--red)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]"
+            className="btn-hanko flex h-12 cursor-pointer items-center justify-center gap-1.5 bg-[var(--red)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]"
             aria-label="Leave meeting"
           >
             <LogOut className="h-4 w-4" />
@@ -352,28 +368,28 @@ export function MeetingControls({
         </div>
 
         {/* DESKTOP (md+): Full dock */}
-        <div className="hidden items-center justify-between gap-2 md:flex">
+        <div className="hidden items-center justify-between gap-4 md:flex">
           {/* Left: Meeting timer */}
-          <div className="hidden min-w-[110px] items-center gap-2 text-xs tabular-nums text-[var(--ink2)] lg:flex">
+          <div className="hidden min-w-[116px] items-center gap-2 text-xs tabular-nums text-[var(--ink2)] lg:flex">
             <span className="text-[var(--ink)]">{elapsed}</span>
-            <span>&bull;</span>
+            <span aria-hidden="true">&middot;</span>
             <span>
               {participants.length} {participants.length === 1 ? 'person' : 'people'}
             </span>
           </div>
 
           {/* Center: Primary media, layout, and departure controls */}
-          <div className="flex flex-1 flex-wrap items-center justify-center gap-2.5">
+          <div className="flex flex-1 flex-wrap items-center justify-center gap-2">
             {/* Mic split control */}
             <div className="relative flex items-center">
               <button
                 type="button"
                 disabled={pendingToggle === 'mic'}
                 onClick={handleToggleMic}
-                className={`flex h-10 w-10 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
+                className={`flex h-10 w-10 cursor-pointer items-center justify-center transition-colors disabled:opacity-60 ${
                   isMicrophoneEnabled
-                    ? 'bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--s1)]'
-                    : 'bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
+                    ? 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
+                    : mutedSurfaceClass
                 }`}
                 title={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
                 aria-label={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
@@ -387,7 +403,11 @@ export function MeetingControls({
               <button
                 type="button"
                 onClick={() => setOpenMenu((m) => (m === 'mic' ? null : 'mic'))}
-                className="flex h-10 w-6 cursor-pointer items-center justify-center border border-l-0 border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)]"
+                className={`flex h-10 w-6 cursor-pointer items-center justify-center border-l border-[var(--rule)] transition-colors ${
+                  isMicrophoneEnabled
+                    ? 'bg-[var(--s1)] text-[var(--ink2)] hover:bg-[var(--s2)] hover:text-[var(--ink)]'
+                    : `${mutedSurfaceClass} opacity-90 hover:opacity-100`
+                }`}
                 title="Select microphone"
                 aria-label="Select microphone"
                 aria-expanded={openMenu === 'mic'}
@@ -418,10 +438,10 @@ export function MeetingControls({
                 type="button"
                 disabled={pendingToggle === 'cam'}
                 onClick={handleToggleCam}
-                className={`flex h-10 w-10 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-colors disabled:opacity-60 ${
+                className={`flex h-10 w-10 cursor-pointer items-center justify-center transition-colors disabled:opacity-60 ${
                   isCameraEnabled
-                    ? 'bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--s1)]'
-                    : 'bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
+                    ? 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
+                    : mutedSurfaceClass
                 }`}
                 title={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
                 aria-label={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
@@ -435,7 +455,11 @@ export function MeetingControls({
               <button
                 type="button"
                 onClick={() => setOpenMenu((m) => (m === 'cam' ? null : 'cam'))}
-                className="flex h-10 w-6 cursor-pointer items-center justify-center border border-l-0 border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)]"
+                className={`flex h-10 w-6 cursor-pointer items-center justify-center border-l border-[var(--rule)] transition-colors ${
+                  isCameraEnabled
+                    ? 'bg-[var(--s1)] text-[var(--ink2)] hover:bg-[var(--s2)] hover:text-[var(--ink)]'
+                    : `${mutedSurfaceClass} opacity-90 hover:opacity-100`
+                }`}
                 title="Select camera"
                 aria-label="Select camera"
                 aria-expanded={openMenu === 'cam'}
@@ -469,10 +493,10 @@ export function MeetingControls({
                   (!isScreenShareEnabled && !screenShareAllowed)
                 }
                 onClick={handleToggleScreenShare}
-                className={`flex h-10 cursor-pointer items-center gap-1.5 border px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                className={`flex h-10 cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   isScreenShareEnabled
-                    ? 'border-[var(--red)] bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
-                    : 'border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] hover:bg-[var(--s1)]'
+                    ? 'bg-[var(--ink)] text-[var(--bg)] hover:opacity-90'
+                    : 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
                 }`}
                 title={
                   !isScreenShareEnabled && !screenShareAllowed
@@ -493,7 +517,7 @@ export function MeetingControls({
                   </>
                 ) : (
                   <>
-                    <MonitorUp className="h-4 w-4" />
+                    <MonitorUp className="h-4 w-4 text-[var(--ink2)]" />
                     <span>Share</span>
                   </>
                 )}
@@ -508,12 +532,12 @@ export function MeetingControls({
                   onClick={() =>
                     setOpenMenu((m) => (m === 'speaker' ? null : 'speaker'))
                   }
-                  className="flex h-10 cursor-pointer items-center gap-1 border border-[var(--rule-strong)] bg-[var(--bg)] px-2.5 text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
+                  className="flex h-10 cursor-pointer items-center gap-1 bg-[var(--s1)] px-2.5 text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
                   title="Select speaker"
                   aria-label="Select speaker"
                   aria-expanded={openMenu === 'speaker'}
                 >
-                  <Volume2 className="h-4 w-4" />
+                  <Volume2 className="h-4 w-4 text-[var(--ink2)]" />
                   <ChevronUp className="h-3.5 w-3.5 text-[var(--ink2)]" />
                 </button>
                 {openMenu === 'speaker' && (
@@ -540,7 +564,7 @@ export function MeetingControls({
               <button
                 type="button"
                 onClick={onToggleLayout}
-                className="flex h-10 cursor-pointer items-center gap-1.5 border border-[var(--rule-strong)] bg-[var(--bg)] px-3 text-xs font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
+                className="flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--s1)] px-3 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
                 title={
                   layoutMode === 'grid'
                     ? 'Switch to active-speaker layout'
@@ -549,45 +573,47 @@ export function MeetingControls({
               >
                 {layoutMode === 'grid' ? (
                   <>
-                    <RectangleHorizontal className="h-4 w-4" />
+                    <RectangleHorizontal className="h-4 w-4 text-[var(--ink2)]" />
                     <span>Speaker</span>
                   </>
                 ) : (
                   <>
-                    <LayoutGrid className="h-4 w-4" />
+                    <LayoutGrid className="h-4 w-4 text-[var(--ink2)]" />
                     <span>Grid</span>
                   </>
                 )}
               </button>
             )}
 
+            <span aria-hidden="true" className="mx-1 h-5 w-px bg-[var(--rule)]" />
+
             {/* Leave meeting */}
             <button
               type="button"
               onClick={onLeave}
-              className="flex h-10 cursor-pointer items-center gap-1.5 border border-[var(--rule-strong)] bg-[var(--s1)] px-3.5 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
+              className="flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--s1)] px-3.5 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
               title="Leave meeting"
             >
               <LogOut className="h-4 w-4 text-[var(--ink2)]" />
               <span>Leave</span>
             </button>
 
-            {/* Host only: End meeting for all */}
+            {/* Host only: End meeting for all — sole scarlet Hanko seal on the dock */}
             {isHost && (
               <button
                 type="button"
                 onClick={onRequestEndForAll}
-                className="flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--red)] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)]"
+                className="btn-hanko flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--red)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]"
                 title="End meeting for everyone"
               >
-                <ShieldAlert className="h-4 w-4" />
+                <PhoneOff className="h-4 w-4" />
                 <span>End</span>
               </button>
             )}
           </div>
 
           {/* Right: Side drawer toggles */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => onToggleDrawerTab('people')}
@@ -598,6 +624,11 @@ export function MeetingControls({
             >
               <Users className="h-4 w-4" />
               <span className="text-xs tabular-nums">{participants.length}</span>
+              {pendingJoinCount > 0 && activeDrawerTab !== 'people' && (
+                <span className="bg-[var(--red)] px-1 text-[10px] font-bold tabular-nums text-white">
+                  {pendingJoinCount}
+                </span>
+              )}
             </button>
 
             <button
@@ -670,10 +701,10 @@ export function MeetingControls({
                     setShowMoreSheet(false);
                     handleToggleScreenShare();
                   }}
-                  className={`flex h-12 w-full cursor-pointer items-center justify-between border px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`flex h-12 w-full cursor-pointer items-center justify-between px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     isScreenShareEnabled
-                      ? 'border-[var(--red)] bg-[var(--red)] text-white'
-                      : 'border-[var(--rule)] bg-transparent text-[var(--ink)] hover:bg-[var(--s1)]'
+                      ? 'bg-[var(--ink)] text-[var(--bg)]'
+                      : 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
                   }`}
                 >
                   <span className="flex items-center gap-3">
@@ -700,7 +731,7 @@ export function MeetingControls({
                     onToggleLayout();
                     setShowMoreSheet(false);
                   }}
-                  className="flex h-12 w-full cursor-pointer items-center justify-between border border-[var(--rule)] bg-transparent px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)]"
+                  className="flex h-12 w-full cursor-pointer items-center justify-between bg-[var(--s1)] px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s2)]"
                 >
                   <span className="flex items-center gap-3">
                     {layoutMode === 'grid' ? (
@@ -722,7 +753,7 @@ export function MeetingControls({
                     onCopyLink();
                     setShowMoreSheet(false);
                   }}
-                  className="flex h-12 w-full cursor-pointer items-center justify-between border border-[var(--rule)] bg-transparent px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)]"
+                  className="flex h-12 w-full cursor-pointer items-center justify-between bg-[var(--s1)] px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s2)]"
                 >
                   <span className="flex items-center gap-3">
                     {copiedLink ? (
@@ -824,7 +855,7 @@ export function MeetingControls({
                     }}
                     className="btn-hanko flex h-12 w-full cursor-pointer items-center justify-center gap-2 bg-[var(--red)] px-4 text-sm font-semibold text-white hover:bg-[var(--red-hover)]"
                   >
-                    <ShieldAlert className="h-4 w-4" />
+                    <PhoneOff className="h-4 w-4" />
                     <span>End meeting for everyone</span>
                   </button>
                 </div>

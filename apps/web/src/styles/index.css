@@ -158,6 +158,12 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   text-orientation: mixed;
 }
 
+/* Theme-switched editorial artwork */
+[data-theme="dark"] .kizuna-only-light,
+[data-theme="light"] .kizuna-only-dark {
+  display: none;
+}
+
 /* Subtle link underline */
 .kizuna-link {
   text-decoration: none;

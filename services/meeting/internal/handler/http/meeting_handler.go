@@ -3,9 +3,12 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"kizuna/meeting/internal/domain"
 	"kizuna/meeting/internal/middleware"
@@ -28,8 +31,11 @@ func NewMeetingHandler(logger *slog.Logger, svc service.Service) *MeetingHandler
 
 // CreateMeetingRequest defines the JSON payload for creating a meeting.
 type CreateMeetingRequest struct {
-	Title       string `json:"title"`
-	Description string `json:"description"`
+	Title           string  `json:"title"`
+	Description     string  `json:"description"`
+	ScheduledFor    *string `json:"scheduled_for,omitempty"`
+	DurationMinutes *int    `json:"duration_minutes,omitempty"`
+	AccessMode      string  `json:"access_mode,omitempty"`
 }
 
 const maxJSONBodyBytes = 4096
@@ -45,14 +51,35 @@ func (h *MeetingHandler) CreateMeeting(w http.ResponseWriter, r *http.Request) {
 	var req CreateMeetingRequest
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-		var maxBytesErr *http.MaxBytesError
-		if err := json.NewDecoder(r.Body).Decode(&req); errors.As(err, &maxBytesErr) {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 4KB limit")
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 4KB limit")
+				return
+			}
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "invalid json payload")
 			return
 		}
 	}
 
-	meeting, err := h.service.CreateMeeting(r.Context(), userID, req.Title, req.Description)
+	var opts []service.CreateOption
+	if req.ScheduledFor != nil && strings.TrimSpace(*req.ScheduledFor) != "" {
+		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*req.ScheduledFor))
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "scheduled_for must be an RFC3339 timestamp")
+			return
+		}
+		opts = append(opts, service.WithSchedule(parsed, req.DurationMinutes))
+	} else if req.DurationMinutes != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "duration_minutes requires scheduled_for")
+		return
+	}
+
+	if strings.TrimSpace(req.AccessMode) != "" {
+		opts = append(opts, service.WithAccessMode(domain.AccessMode(strings.ToLower(strings.TrimSpace(req.AccessMode)))))
+	}
+
+	meeting, err := h.service.CreateMeeting(r.Context(), userID, req.Title, req.Description, opts...)
 	if err != nil {
 		h.handleError(w, err)
 		return
@@ -119,6 +146,14 @@ func (h *MeetingHandler) JoinMeeting(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.service.JoinMeeting(r.Context(), id, identity)
 	if err != nil {
+		if errors.Is(err, domain.ErrApprovalRequired) {
+			writeJSON(w, http.StatusAccepted, map[string]string{
+				"status":  "pending_approval",
+				"code":    "pending_approval",
+				"message": "waiting for host approval",
+			})
+			return
+		}
 		h.handleError(w, err)
 		return
 	}
@@ -172,6 +207,7 @@ func (h *MeetingHandler) LeaveMeeting(w http.ResponseWriter, r *http.Request) {
 }
 
 // ListUserMeetings handles GET /api/v1/meetings.
+// Supports optional query params: status (open|ended|all), limit (1..50), offset (0..1000).
 func (h *MeetingHandler) ListUserMeetings(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.UserIDFromContext(r.Context())
 	if userID == "" {
@@ -179,15 +215,34 @@ func (h *MeetingHandler) ListUserMeetings(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	meetings, err := h.service.ListUserMeetings(r.Context(), userID)
+	q := r.URL.Query()
+	filter := domain.ListMeetingsFilter{
+		Status: domain.ListMeetingsStatus(strings.TrimSpace(q.Get("status"))),
+	}
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
+			return
+		}
+		filter.Limit = parsed
+	}
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		parsed, err := strconv.Atoi(rawOffset)
+		if err != nil || parsed < 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "offset must be a non-negative integer")
+			return
+		}
+		filter.Offset = parsed
+	}
+
+	page, err := h.service.ListUserMeetings(r.Context(), userID, filter)
 	if err != nil {
 		h.handleError(w, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"meetings": meetings,
-	})
+	writeJSON(w, http.StatusOK, page)
 }
 
 // MuteParticipant handles POST /api/v1/meetings/{id}/participants/{userId}/mute.
@@ -242,7 +297,8 @@ func (h *MeetingHandler) RemoveParticipant(w http.ResponseWriter, r *http.Reques
 
 // UpdateSettingsRequest defines the payload for PATCH /api/v1/meetings/{id}/settings.
 type UpdateSettingsRequest struct {
-	AllowScreenShare *bool `json:"allow_screen_share"`
+	AllowScreenShare *bool   `json:"allow_screen_share,omitempty"`
+	AccessMode       *string `json:"access_mode,omitempty"`
 }
 
 // UpdateSettings handles PATCH /api/v1/meetings/{id}/settings.
@@ -261,7 +317,7 @@ func (h *MeetingHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 
 	var req UpdateSettingsRequest
 	if r.Body == nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_input", "allow_screen_share is required")
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "at least one setting is required")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
@@ -276,12 +332,18 @@ func (h *MeetingHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, "invalid_input", "invalid json payload")
 		return
 	}
-	if req.AllowScreenShare == nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_input", "allow_screen_share is required")
+	if req.AllowScreenShare == nil && req.AccessMode == nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "allow_screen_share or access_mode is required")
 		return
 	}
 
-	meeting, err := h.service.UpdateScreenSharePolicy(r.Context(), id, actorID, *req.AllowScreenShare)
+	var parsedMode *domain.AccessMode
+	if req.AccessMode != nil {
+		m := domain.AccessMode(strings.ToLower(strings.TrimSpace(*req.AccessMode)))
+		parsedMode = &m
+	}
+
+	meeting, err := h.service.UpdateMeetingSettings(r.Context(), id, actorID, req.AllowScreenShare, parsedMode)
 	if err != nil {
 		h.handleError(w, err)
 		return
@@ -289,6 +351,74 @@ func (h *MeetingHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"meeting": meeting,
+	})
+}
+
+// ListJoinRequests handles GET /api/v1/meetings/{id}/join-requests (Host only).
+func (h *MeetingHandler) ListJoinRequests(w http.ResponseWriter, r *http.Request) {
+	actorID := middleware.UserIDFromContext(r.Context())
+	if actorID == "" {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "meeting identifier is required")
+		return
+	}
+
+	reqs, err := h.service.ListPendingJoinRequests(r.Context(), id, actorID)
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"requests": reqs,
+	})
+}
+
+type decideJoinRequestBody struct {
+	Decision string `json:"decision"`
+}
+
+// DecideJoinRequest handles POST /api/v1/meetings/{id}/join-requests/{userId} (Host only).
+func (h *MeetingHandler) DecideJoinRequest(w http.ResponseWriter, r *http.Request) {
+	actorID := middleware.UserIDFromContext(r.Context())
+	if actorID == "" {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+
+	id := r.PathValue("id")
+	targetUserID := r.PathValue("userId")
+	if id == "" || targetUserID == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "meeting and user identifiers are required")
+		return
+	}
+
+	var body decideJoinRequestBody
+	if r.Body == nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "decision is required")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "invalid json payload")
+		return
+	}
+
+	req, err := h.service.DecideJoinRequest(r.Context(), id, actorID, targetUserID, body.Decision)
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"request": req,
 	})
 }
 
@@ -304,6 +434,12 @@ func (h *MeetingHandler) handleError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusNotFound, "meeting_not_found", "meeting not found")
 	case errors.Is(err, domain.ErrParticipantRemoved):
 		writeJSONError(w, http.StatusForbidden, "participant_removed", "you have been removed from this meeting")
+	case errors.Is(err, domain.ErrJoinDenied):
+		writeJSONError(w, http.StatusForbidden, "join_denied", "the host declined your request to join")
+	case errors.Is(err, domain.ErrJoinRequestNotFound):
+		writeJSONError(w, http.StatusNotFound, "join_request_not_found", "join request not found")
+	case errors.Is(err, domain.ErrTooManyJoinRequests):
+		writeJSONError(w, http.StatusTooManyRequests, "too_many_join_requests", "too many pending join requests for this meeting")
 	case errors.Is(err, domain.ErrCannotTargetHost):
 		writeJSONError(w, http.StatusBadRequest, "cannot_target_host", "host cannot perform this action on themselves")
 	case errors.Is(err, domain.ErrMediaServerUnavailable):
@@ -312,6 +448,8 @@ func (h *MeetingHandler) handleError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusForbidden, "forbidden", "host authority required")
 	case errors.Is(err, domain.ErrUnauthorized):
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+	case errors.Is(err, domain.ErrTooManyMeetings):
+		writeJSONError(w, http.StatusTooManyRequests, "too_many_meetings", "maximum open meetings limit reached; end an existing meeting first")
 	case errors.Is(err, domain.ErrInvalidInput):
 		writeJSONError(w, http.StatusBadRequest, "invalid_input", err.Error())
 	default:

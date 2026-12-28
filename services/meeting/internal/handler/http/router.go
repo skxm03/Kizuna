@@ -55,6 +55,8 @@ func NewMeetingRouterWithOptions(logger *slog.Logger, svc service.Service, jwtSe
 	browserMux.Handle("POST /api/v1/meetings/{id}/participants/{userId}/mute", authMiddleware(http.HandlerFunc(meetingHandler.MuteParticipant)))
 	browserMux.Handle("POST /api/v1/meetings/{id}/participants/{userId}/remove", authMiddleware(http.HandlerFunc(meetingHandler.RemoveParticipant)))
 	browserMux.Handle("PATCH /api/v1/meetings/{id}/settings", authMiddleware(http.HandlerFunc(meetingHandler.UpdateSettings)))
+	browserMux.Handle("GET /api/v1/meetings/{id}/join-requests", authMiddleware(http.HandlerFunc(meetingHandler.ListJoinRequests)))
+	browserMux.Handle("POST /api/v1/meetings/{id}/join-requests/{userId}", authMiddleware(http.HandlerFunc(meetingHandler.DecideJoinRequest)))
 
 	// Root mux separates server-to-server LiveKit webhooks from browser RequireCSRF middleware (ADR 0006).
 	rootMux := http.NewServeMux()

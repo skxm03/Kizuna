@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -16,11 +17,18 @@ type Repository interface {
 	GetMeetingByIDOrRoomName(ctx context.Context, idOrRoomName string) (*domain.Meeting, error)
 	UpdateMeetingStatus(ctx context.Context, id string, status domain.MeetingStatus, startedAt, endedAt *time.Time) error
 	UpdateScreenSharePolicy(ctx context.Context, id string, allow bool) error
+	UpdateAccessMode(ctx context.Context, id string, mode domain.AccessMode) error
 	RecordParticipantJoin(ctx context.Context, p *domain.Participant) error
+	HasParticipantJoined(ctx context.Context, meetingID, userID string) (bool, error)
 	RecordParticipantLeave(ctx context.Context, meetingID, userID string, leftAt time.Time) error
 	CloseAllOpenParticipants(ctx context.Context, meetingID string, leftAt time.Time) error
 	RecordParticipantRemoval(ctx context.Context, meetingID, userID, removedBy string, removedAt time.Time) error
 	IsParticipantRemoved(ctx context.Context, meetingID, userID string) (bool, error)
+	GetJoinRequest(ctx context.Context, meetingID, userID string) (*domain.JoinRequest, error)
+	UpsertPendingJoinRequest(ctx context.Context, req *domain.JoinRequest) (bool, error)
+	CountPendingJoinRequests(ctx context.Context, meetingID string) (int, error)
+	ListPendingJoinRequests(ctx context.Context, meetingID string) ([]*domain.JoinRequest, error)
+	DecideJoinRequest(ctx context.Context, meetingID, userID, decidedBy string, status domain.JoinRequestStatus, decidedAt time.Time) (*domain.JoinRequest, error)
 	SetMeetingEmptySince(ctx context.Context, meetingID string, emptySince *time.Time) error
 	ClearEmptySinceIfActive(ctx context.Context, meetingID string) (bool, error)
 	MarkMeetingEmptyIfNoActiveParticipants(ctx context.Context, meetingID string, emptySince time.Time) error
@@ -30,7 +38,8 @@ type Repository interface {
 	RecordWebhookEvent(ctx context.Context, eventID, eventType, roomName string) (bool, error)
 	HasWebhookEvent(ctx context.Context, eventID string) (bool, error)
 	PruneOldWebhookEvents(ctx context.Context, olderThan time.Time) error
-	ListMeetingsForUser(ctx context.Context, userID string, limit int) ([]*domain.Meeting, error)
+	CountOpenMeetingsByHost(ctx context.Context, hostID string) (int, error)
+	ListMeetingsForUser(ctx context.Context, userID string, filter domain.ListMeetingsFilter) ([]*domain.Meeting, int, error)
 	GetUserDisplayName(ctx context.Context, userID string) (string, error)
 }
 
@@ -41,7 +50,8 @@ type MemoryRepository struct {
 	byRoomName    map[string]string // roomName -> id
 	participants  map[string][]*domain.Participant
 	removals      map[string]map[string]time.Time // meetingID -> userID -> removedAt
-	webhookEvents map[string]time.Time            // eventID -> createdAt
+	joinRequests  map[string]map[string]*domain.JoinRequest
+	webhookEvents map[string]time.Time // eventID -> createdAt
 	userNames     map[string]string
 }
 
@@ -52,6 +62,7 @@ func NewMemoryRepository() *MemoryRepository {
 		byRoomName:    make(map[string]string),
 		participants:  make(map[string][]*domain.Participant),
 		removals:      make(map[string]map[string]time.Time),
+		joinRequests:  make(map[string]map[string]*domain.JoinRequest),
 		webhookEvents: make(map[string]time.Time),
 		userNames:     make(map[string]string),
 	}
@@ -146,6 +157,109 @@ func (r *MemoryRepository) UpdateScreenSharePolicy(_ context.Context, id string,
 	m.AllowScreenShare = allow
 	m.UpdatedAt = time.Now()
 	return nil
+}
+
+func (r *MemoryRepository) UpdateAccessMode(_ context.Context, id string, mode domain.AccessMode) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	m, ok := r.meetings[id]
+	if !ok {
+		return domain.ErrMeetingNotFound
+	}
+	if m.Status == domain.StatusEnded {
+		return domain.ErrMeetingEnded
+	}
+	m.AccessMode = mode
+	m.UpdatedAt = time.Now()
+	return nil
+}
+
+func (r *MemoryRepository) HasParticipantJoined(_ context.Context, meetingID, userID string) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, p := range r.participants[meetingID] {
+		if p.UserID == userID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *MemoryRepository) GetJoinRequest(_ context.Context, meetingID, userID string) (*domain.JoinRequest, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	req, ok := r.joinRequests[meetingID][userID]
+	if !ok {
+		return nil, nil
+	}
+	cp := *req
+	return &cp, nil
+}
+
+func (r *MemoryRepository) UpsertPendingJoinRequest(_ context.Context, req *domain.JoinRequest) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.joinRequests[req.MeetingID] == nil {
+		r.joinRequests[req.MeetingID] = make(map[string]*domain.JoinRequest)
+	}
+	if _, exists := r.joinRequests[req.MeetingID][req.UserID]; exists {
+		return false, nil
+	}
+	cp := *req
+	cp.Status = domain.JoinRequestPending
+	r.joinRequests[req.MeetingID][req.UserID] = &cp
+	return true, nil
+}
+
+func (r *MemoryRepository) CountPendingJoinRequests(_ context.Context, meetingID string) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	count := 0
+	for _, req := range r.joinRequests[meetingID] {
+		if req.Status == domain.JoinRequestPending {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (r *MemoryRepository) ListPendingJoinRequests(_ context.Context, meetingID string) ([]*domain.JoinRequest, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var result []*domain.JoinRequest
+	for _, req := range r.joinRequests[meetingID] {
+		if req.Status == domain.JoinRequestPending {
+			cp := *req
+			result = append(result, &cp)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if !result[i].CreatedAt.Equal(result[j].CreatedAt) {
+			return result[i].CreatedAt.Before(result[j].CreatedAt)
+		}
+		return result[i].UserID < result[j].UserID
+	})
+	return result, nil
+}
+
+func (r *MemoryRepository) DecideJoinRequest(_ context.Context, meetingID, userID, _ string, status domain.JoinRequestStatus, decidedAt time.Time) (*domain.JoinRequest, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	req, ok := r.joinRequests[meetingID][userID]
+	if !ok {
+		return nil, domain.ErrJoinRequestNotFound
+	}
+	req.Status = status
+	req.UpdatedAt = decidedAt
+	cp := *req
+	return &cp, nil
 }
 
 func (r *MemoryRepository) RecordParticipantRemoval(_ context.Context, meetingID, userID, _ string, removedAt time.Time) error {
@@ -301,7 +415,11 @@ func (r *MemoryRepository) ExpireStaleScheduledMeetings(_ context.Context, cutof
 
 	var expired []*domain.Meeting
 	for _, m := range r.meetings {
-		if m.Status == domain.StatusScheduled && !m.CreatedAt.After(cutoff) {
+		effectiveTime := m.CreatedAt
+		if m.ScheduledFor != nil {
+			effectiveTime = *m.ScheduledFor
+		}
+		if m.Status == domain.StatusScheduled && !effectiveTime.After(cutoff) {
 			m.Status = domain.StatusEnded
 			t := endedAt
 			m.EndedAt = &t
@@ -344,11 +462,24 @@ func (r *MemoryRepository) PruneOldWebhookEvents(_ context.Context, olderThan ti
 	return nil
 }
 
-func (r *MemoryRepository) ListMeetingsForUser(ctx context.Context, userID string, limit int) ([]*domain.Meeting, error) {
+func (r *MemoryRepository) CountOpenMeetingsByHost(_ context.Context, hostID string) (int, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	var result []*domain.Meeting
+	count := 0
+	for _, m := range r.meetings {
+		if m.HostID == hostID && m.Status != domain.StatusEnded {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (r *MemoryRepository) ListMeetingsForUser(_ context.Context, userID string, filter domain.ListMeetingsFilter) ([]*domain.Meeting, int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var matched []*domain.Meeting
 	for _, m := range r.meetings {
 		if m.HostID != userID {
 			if _, removed := r.removals[m.ID][userID]; removed {
@@ -365,13 +496,83 @@ func (r *MemoryRepository) ListMeetingsForUser(ctx context.Context, userID strin
 				continue
 			}
 		}
-		copy := *m
-		result = append(result, &copy)
-		if limit > 0 && len(result) >= limit {
-			break
+		switch filter.Status {
+		case domain.ListStatusOpen:
+			// Exclude unentered instant pre-join drafts (status='scheduled' with nil ScheduledFor).
+			if m.Status == domain.StatusEnded || (m.Status == domain.StatusScheduled && m.ScheduledFor == nil) {
+				continue
+			}
+		case domain.ListStatusEnded:
+			if m.Status != domain.StatusEnded {
+				continue
+			}
 		}
+		cp := *m
+		matched = append(matched, &cp)
 	}
-	return result, nil
+
+	switch filter.Status {
+	case domain.ListStatusOpen:
+		sort.Slice(matched, func(i, j int) bool {
+			ai := matched[i].Status == domain.StatusActive
+			aj := matched[j].Status == domain.StatusActive
+			if ai != aj {
+				return ai
+			}
+			ti := matched[i].CreatedAt
+			if matched[i].ScheduledFor != nil {
+				ti = *matched[i].ScheduledFor
+			}
+			tj := matched[j].CreatedAt
+			if matched[j].ScheduledFor != nil {
+				tj = *matched[j].ScheduledFor
+			}
+			if !ti.Equal(tj) {
+				return ti.Before(tj)
+			}
+			return matched[i].ID < matched[j].ID
+		})
+	case domain.ListStatusEnded:
+		sort.Slice(matched, func(i, j int) bool {
+			ti := matched[i].CreatedAt
+			if matched[i].EndedAt != nil {
+				ti = *matched[i].EndedAt
+			}
+			tj := matched[j].CreatedAt
+			if matched[j].EndedAt != nil {
+				tj = *matched[j].EndedAt
+			}
+			if !ti.Equal(tj) {
+				return ti.After(tj)
+			}
+			return matched[i].ID > matched[j].ID
+		})
+	default:
+		sort.Slice(matched, func(i, j int) bool {
+			if !matched[i].CreatedAt.Equal(matched[j].CreatedAt) {
+				return matched[i].CreatedAt.After(matched[j].CreatedAt)
+			}
+			return matched[i].ID > matched[j].ID
+		})
+	}
+
+	total := len(matched)
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		return []*domain.Meeting{}, total, nil
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	end := total
+	if offset+limit < end {
+		end = offset + limit
+	}
+	return matched[offset:end], total, nil
 }
 
 func (r *MemoryRepository) GetUserDisplayName(_ context.Context, userID string) (string, error) {

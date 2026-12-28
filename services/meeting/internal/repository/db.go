@@ -50,10 +50,21 @@ func (db *DB) Ping(ctx context.Context) error {
 	return db.Pool.Ping(ctx)
 }
 
-// EnsureSchema ensures required database tables and extensions exist on startup.
+// EnsureSchema ensures required database tables and extensions exist on startup,
+// serialized with a Postgres transaction-scoped advisory lock for multi-replica safety.
 func (db *DB) EnsureSchema(ctx context.Context) error {
 	if db == nil || db.Pool == nil {
 		return fmt.Errorf("database connection pool not initialized")
+	}
+
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to start schema transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(728391002)`); err != nil {
+		return fmt.Errorf("failed to acquire schema advisory lock: %w", err)
 	}
 
 	schema := `
@@ -68,6 +79,9 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 		room_name VARCHAR(255) NOT NULL UNIQUE,
 		status VARCHAR(50) NOT NULL DEFAULT 'scheduled',
 		allow_screen_share BOOLEAN NOT NULL DEFAULT TRUE,
+		access_mode VARCHAR(20) NOT NULL DEFAULT 'open',
+		scheduled_for TIMESTAMPTZ,
+		duration_minutes INT NOT NULL DEFAULT 60,
 		empty_since TIMESTAMPTZ,
 		started_at TIMESTAMPTZ,
 		ended_at TIMESTAMPTZ,
@@ -79,15 +93,26 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 		ADD COLUMN IF NOT EXISTS allow_screen_share BOOLEAN NOT NULL DEFAULT TRUE;
 
 	ALTER TABLE meetings
+		ADD COLUMN IF NOT EXISTS access_mode VARCHAR(20) NOT NULL DEFAULT 'open';
+
+	ALTER TABLE meetings
+		ADD COLUMN IF NOT EXISTS scheduled_for TIMESTAMPTZ;
+
+	ALTER TABLE meetings
+		ADD COLUMN IF NOT EXISTS duration_minutes INT NOT NULL DEFAULT 60;
+
+	ALTER TABLE meetings
 		ADD COLUMN IF NOT EXISTS empty_since TIMESTAMPTZ;
 
 	CREATE INDEX IF NOT EXISTS idx_meetings_active_empty_since
 		ON meetings (empty_since)
 		WHERE status = 'active' AND empty_since IS NOT NULL;
 
-	CREATE INDEX IF NOT EXISTS idx_meetings_scheduled_created_at
-		ON meetings (created_at)
+	CREATE INDEX IF NOT EXISTS idx_meetings_scheduled_effective_time
+		ON meetings (COALESCE(scheduled_for, created_at))
 		WHERE status = 'scheduled';
+
+	DROP INDEX IF EXISTS idx_meetings_scheduled_created_at;
 
 	CREATE TABLE IF NOT EXISTS participants (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -116,6 +141,22 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 		PRIMARY KEY (meeting_id, user_id)
 	);
 
+	CREATE TABLE IF NOT EXISTS meeting_join_requests (
+		meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+		user_id UUID NOT NULL,
+		display_name VARCHAR(80) NOT NULL,
+		status VARCHAR(20) NOT NULL DEFAULT 'pending',
+		decided_by UUID,
+		decided_at TIMESTAMPTZ,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		PRIMARY KEY (meeting_id, user_id)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_meeting_join_requests_pending
+		ON meeting_join_requests (meeting_id, created_at ASC)
+		WHERE status = 'pending';
+
 	CREATE TABLE IF NOT EXISTS webhook_events (
 		event_id VARCHAR(255) PRIMARY KEY,
 		event_type VARCHAR(100) NOT NULL,
@@ -126,8 +167,10 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 	CREATE INDEX IF NOT EXISTS idx_webhook_events_created_at
 		ON webhook_events (created_at);
 	`
-	_, err := db.Pool.Exec(ctx, schema)
-	return err
+	if _, err := tx.Exec(ctx, schema); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Close gracefully terminates the connection pool.

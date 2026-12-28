@@ -215,6 +215,8 @@ func (h *InvitationHandler) handleError(w http.ResponseWriter, r *http.Request, 
 		writeAPIError(w, r, http.StatusConflict, "invitation_already_accepted", "this invitation has already been accepted")
 	case errors.Is(err, domain.ErrTooManyInvitations):
 		writeAPIError(w, r, http.StatusTooManyRequests, "too_many_invitations", "maximum active invitations reached for this meeting")
+	case errors.Is(err, domain.ErrRateLimited):
+		writeAPIError(w, r, http.StatusTooManyRequests, "rate_limited", "hourly invitation limit reached; please wait before sending more")
 	case errors.Is(err, domain.ErrMeetingServiceUnavailable):
 		writeAPIError(w, r, http.StatusBadGateway, "meeting_service_unavailable", "unable to verify meeting status; please try again")
 	default:

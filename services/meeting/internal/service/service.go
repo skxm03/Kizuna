@@ -29,17 +29,55 @@ type JoinResponse struct {
 	ParticipantName string          `json:"participant_name"`
 }
 
+const (
+	DefaultDurationMinutes = 60
+	MaxOpenMeetingsPerHost = 50
+	MaxPendingJoinRequests = 50
+	MaxListOffset          = 1000
+)
+
+type createOptions struct {
+	scheduledFor    *time.Time
+	durationMinutes *int
+	accessMode      domain.AccessMode
+}
+
+// CreateOption configures optional fields when creating a meeting.
+type CreateOption func(*createOptions)
+
+// WithSchedule schedules a meeting for a future time with an optional duration in minutes (nil defaults to 60).
+func WithSchedule(scheduledFor time.Time, durationMinutes *int) CreateOption {
+	return func(o *createOptions) {
+		t := scheduledFor.UTC()
+		o.scheduledFor = &t
+		if durationMinutes != nil {
+			d := *durationMinutes
+			o.durationMinutes = &d
+		}
+	}
+}
+
+// WithAccessMode sets the initial access mode ("open" or "approval") for a meeting.
+func WithAccessMode(mode domain.AccessMode) CreateOption {
+	return func(o *createOptions) {
+		o.accessMode = mode
+	}
+}
+
 // Service defines meeting business capabilities.
 type Service interface {
-	CreateMeeting(ctx context.Context, hostID, title, description string) (*domain.Meeting, error)
+	CreateMeeting(ctx context.Context, hostID, title, description string, opts ...CreateOption) (*domain.Meeting, error)
 	GetMeeting(ctx context.Context, idOrRoomName, viewerUserID string) (*domain.Meeting, error)
 	JoinMeeting(ctx context.Context, idOrRoomName string, identity *domain.UserIdentity) (*JoinResponse, error)
 	EndMeeting(ctx context.Context, idOrRoomName, userID string) error
 	LeaveMeeting(ctx context.Context, idOrRoomName, userID string) error
-	ListUserMeetings(ctx context.Context, userID string) ([]*domain.Meeting, error)
+	ListUserMeetings(ctx context.Context, userID string, filter domain.ListMeetingsFilter) (*domain.ListMeetingsPage, error)
 	MuteParticipant(ctx context.Context, idOrRoomName, actorID, targetUserID string) error
 	RemoveParticipant(ctx context.Context, idOrRoomName, actorID, targetUserID string) error
 	UpdateScreenSharePolicy(ctx context.Context, idOrRoomName, actorID string, allow bool) (*domain.Meeting, error)
+	UpdateMeetingSettings(ctx context.Context, idOrRoomName, actorID string, allowScreenShare *bool, accessMode *domain.AccessMode) (*domain.Meeting, error)
+	ListPendingJoinRequests(ctx context.Context, idOrRoomName, actorID string) ([]*domain.JoinRequest, error)
+	DecideJoinRequest(ctx context.Context, idOrRoomName, actorID, targetUserID, decision string) (*domain.JoinRequest, error)
 	HandleLiveKitWebhook(ctx context.Context, evt *livekit.WebhookEvent) error
 }
 
@@ -108,9 +146,50 @@ func NewMeetingService(repo repository.Repository, tokenProvider livekit.TokenPr
 	return svc
 }
 
-func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, description string) (*domain.Meeting, error) {
+func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, description string, opts ...CreateOption) (*domain.Meeting, error) {
 	if hostID == "" {
 		return nil, domain.ErrUnauthorized
+	}
+
+	var cfg createOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	now := time.Now().UTC()
+	durationMinutes := DefaultDurationMinutes
+	if cfg.durationMinutes != nil {
+		durationMinutes = *cfg.durationMinutes
+	}
+	if durationMinutes < 15 || durationMinutes > 480 {
+		return nil, fmt.Errorf("%w: duration_minutes must be between 15 and 480", domain.ErrInvalidInput)
+	}
+
+	if cfg.scheduledFor != nil {
+		if cfg.scheduledFor.Before(now.Add(-5 * time.Minute)) {
+			return nil, fmt.Errorf("%w: scheduled_for must be in the future", domain.ErrInvalidInput)
+		}
+		if cfg.scheduledFor.After(now.Add(366 * 24 * time.Hour)) {
+			return nil, fmt.Errorf("%w: scheduled_for cannot be more than 1 year in the future", domain.ErrInvalidInput)
+		}
+	}
+
+	accessMode := cfg.accessMode
+	if accessMode == "" {
+		accessMode = domain.AccessModeOpen
+	}
+	if accessMode != domain.AccessModeOpen && accessMode != domain.AccessModeApproval {
+		return nil, fmt.Errorf("%w: access_mode must be open or approval", domain.ErrInvalidInput)
+	}
+
+	openCount, err := s.repo.CountOpenMeetingsByHost(ctx, hostID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check open meeting limit: %w", err)
+	}
+	if openCount >= MaxOpenMeetingsPerHost {
+		return nil, domain.ErrTooManyMeetings
 	}
 
 	trimmedTitle := truncateRunes(strings.TrimSpace(title), 120)
@@ -118,7 +197,6 @@ func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, descr
 		trimmedTitle = "Untitled Meeting"
 	}
 
-	now := time.Now()
 	meeting := &domain.Meeting{
 		ID:               newUUID(),
 		Title:            trimmedTitle,
@@ -127,6 +205,9 @@ func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, descr
 		Status:           domain.StatusScheduled,
 		RoomName:         domain.GenerateRoomSlug(),
 		AllowScreenShare: true,
+		AccessMode:       accessMode,
+		ScheduledFor:     cfg.scheduledFor,
+		DurationMinutes:  durationMinutes,
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
@@ -235,6 +316,62 @@ func (s *MeetingService) JoinMeeting(ctx context.Context, idOrRoomName string, i
 			participantName = "Host"
 		} else {
 			participantName = "Attendee"
+		}
+	}
+
+	// Host approval gate (when meeting access_mode is "approval"):
+	// Previously admitted attendees (approved request or already joined before locking) bypass the lobby.
+	if !isHost && meeting.AccessMode == domain.AccessModeApproval {
+		existingReq, err := s.repo.GetJoinRequest(ctx, meeting.ID, participantUserID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check join request: %w", err)
+		}
+		if existingReq != nil {
+			switch existingReq.Status {
+			case domain.JoinRequestApproved:
+				// Admitted by host; continue joining.
+			case domain.JoinRequestDenied:
+				return nil, domain.ErrJoinDenied
+			default:
+				return nil, domain.ErrApprovalRequired
+			}
+		} else {
+			alreadyJoined, err := s.repo.HasParticipantJoined(ctx, meeting.ID, participantUserID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to check participant history: %w", err)
+			}
+			if !alreadyJoined {
+				pendingCount, err := s.repo.CountPendingJoinRequests(ctx, meeting.ID)
+				if err != nil {
+					return nil, fmt.Errorf("failed to count pending join requests: %w", err)
+				}
+				if pendingCount >= MaxPendingJoinRequests {
+					return nil, domain.ErrTooManyJoinRequests
+				}
+				now := time.Now().UTC()
+				createdNew, err := s.repo.UpsertPendingJoinRequest(ctx, &domain.JoinRequest{
+					MeetingID:   meeting.ID,
+					UserID:      participantUserID,
+					DisplayName: participantName,
+					Status:      domain.JoinRequestPending,
+					CreatedAt:   now,
+					UpdatedAt:   now,
+				})
+				if err != nil {
+					return nil, fmt.Errorf("failed to record join request: %w", err)
+				}
+				if createdNew {
+					s.publishControlBestEffort(ctx, &events.ControlEvent{
+						Type:          events.TypeJoinRequested,
+						Room:          meeting.RoomName,
+						ActorID:       participantUserID,
+						TargetID:      meeting.HostID,
+						RequesterID:   participantUserID,
+						RequesterName: participantName,
+					})
+				}
+				return nil, domain.ErrApprovalRequired
+			}
 		}
 	}
 
@@ -417,8 +554,18 @@ func (s *MeetingService) RemoveParticipant(ctx context.Context, idOrRoomName, ac
 }
 
 func (s *MeetingService) UpdateScreenSharePolicy(ctx context.Context, idOrRoomName, actorID string, allow bool) (*domain.Meeting, error) {
+	return s.UpdateMeetingSettings(ctx, idOrRoomName, actorID, &allow, nil)
+}
+
+func (s *MeetingService) UpdateMeetingSettings(ctx context.Context, idOrRoomName, actorID string, allowScreenShare *bool, accessMode *domain.AccessMode) (*domain.Meeting, error) {
 	if idOrRoomName == "" || actorID == "" {
 		return nil, domain.ErrInvalidInput
+	}
+	if allowScreenShare == nil && accessMode == nil {
+		return nil, fmt.Errorf("%w: at least one setting is required", domain.ErrInvalidInput)
+	}
+	if accessMode != nil && *accessMode != domain.AccessModeOpen && *accessMode != domain.AccessModeApproval {
+		return nil, fmt.Errorf("%w: access_mode must be open or approval", domain.ErrInvalidInput)
 	}
 
 	meeting, err := s.repo.GetMeetingByIDOrRoomName(ctx, idOrRoomName)
@@ -432,31 +579,114 @@ func (s *MeetingService) UpdateScreenSharePolicy(ctx context.Context, idOrRoomNa
 		return nil, domain.ErrMeetingEnded
 	}
 
-	if err := s.repo.UpdateScreenSharePolicy(ctx, meeting.ID, allow); err != nil {
-		return nil, err
-	}
-	meeting.AllowScreenShare = allow
+	if allowScreenShare != nil {
+		allow := *allowScreenShare
+		if err := s.repo.UpdateScreenSharePolicy(ctx, meeting.ID, allow); err != nil {
+			return nil, err
+		}
+		meeting.AllowScreenShare = allow
 
-	allowCopy := allow
-	s.publishControlBestEffort(ctx, &events.ControlEvent{
-		Type:             events.TypeScreenSharePolicy,
-		Room:             meeting.RoomName,
-		ActorID:          actorID,
-		AllowScreenShare: &allowCopy,
-	})
+		allowCopy := allow
+		s.publishControlBestEffort(ctx, &events.ControlEvent{
+			Type:             events.TypeScreenSharePolicy,
+			Room:             meeting.RoomName,
+			ActorID:          actorID,
+			AllowScreenShare: &allowCopy,
+		})
 
-	if meeting.Status == domain.StatusActive && s.roomManager != nil {
-		if err := s.roomManager.SetAttendeeScreenSharePolicy(ctx, meeting.RoomName, meeting.HostID, allow); err != nil {
-			slog.Warn("best-effort LiveKit SetAttendeeScreenSharePolicy failed",
-				slog.String("meeting_id", meeting.ID),
-				slog.String("room_name", meeting.RoomName),
-				slog.Bool("allow_screen_share", allow),
-				slog.String("error", err.Error()),
-			)
+		if meeting.Status == domain.StatusActive && s.roomManager != nil {
+			if err := s.roomManager.SetAttendeeScreenSharePolicy(ctx, meeting.RoomName, meeting.HostID, allow); err != nil {
+				slog.Warn("best-effort LiveKit SetAttendeeScreenSharePolicy failed",
+					slog.String("meeting_id", meeting.ID),
+					slog.String("room_name", meeting.RoomName),
+					slog.Bool("allow_screen_share", allow),
+					slog.String("error", err.Error()),
+				)
+			}
 		}
 	}
 
+	if accessMode != nil {
+		mode := *accessMode
+		if err := s.repo.UpdateAccessMode(ctx, meeting.ID, mode); err != nil {
+			return nil, err
+		}
+		meeting.AccessMode = mode
+
+		s.publishControlBestEffort(ctx, &events.ControlEvent{
+			Type:       events.TypeAccessModePolicy,
+			Room:       meeting.RoomName,
+			ActorID:    actorID,
+			AccessMode: string(mode),
+		})
+	}
+
 	return meeting, nil
+}
+
+func (s *MeetingService) ListPendingJoinRequests(ctx context.Context, idOrRoomName, actorID string) ([]*domain.JoinRequest, error) {
+	if idOrRoomName == "" || actorID == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	meeting, err := s.repo.GetMeetingByIDOrRoomName(ctx, idOrRoomName)
+	if err != nil {
+		return nil, err
+	}
+	if meeting.HostID != actorID {
+		return nil, domain.ErrForbidden
+	}
+	if meeting.Status == domain.StatusEnded {
+		return []*domain.JoinRequest{}, nil
+	}
+	reqs, err := s.repo.ListPendingJoinRequests(ctx, meeting.ID)
+	if err != nil {
+		return nil, err
+	}
+	if reqs == nil {
+		reqs = []*domain.JoinRequest{}
+	}
+	return reqs, nil
+}
+
+func (s *MeetingService) DecideJoinRequest(ctx context.Context, idOrRoomName, actorID, targetUserID, decision string) (*domain.JoinRequest, error) {
+	if idOrRoomName == "" || actorID == "" || !domain.IsValidUUID(targetUserID) {
+		return nil, domain.ErrInvalidInput
+	}
+	var nextStatus domain.JoinRequestStatus
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "approve":
+		nextStatus = domain.JoinRequestApproved
+	case "deny":
+		nextStatus = domain.JoinRequestDenied
+	default:
+		return nil, fmt.Errorf("%w: decision must be approve or deny", domain.ErrInvalidInput)
+	}
+
+	meeting, err := s.repo.GetMeetingByIDOrRoomName(ctx, idOrRoomName)
+	if err != nil {
+		return nil, err
+	}
+	if meeting.HostID != actorID {
+		return nil, domain.ErrForbidden
+	}
+	if meeting.Status == domain.StatusEnded {
+		return nil, domain.ErrMeetingEnded
+	}
+
+	req, err := s.repo.DecideJoinRequest(ctx, meeting.ID, targetUserID, actorID, nextStatus, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+
+	s.publishControlBestEffort(ctx, &events.ControlEvent{
+		Type:        events.TypeJoinRequestResolved,
+		Room:        meeting.RoomName,
+		ActorID:     actorID,
+		TargetID:    meeting.HostID,
+		RequesterID: targetUserID,
+		Decision:    string(nextStatus),
+	})
+	return req, nil
 }
 
 func (s *MeetingService) publishControlBestEffort(ctx context.Context, evt *events.ControlEvent) {
@@ -573,11 +803,50 @@ func (s *MeetingService) HandleLiveKitWebhook(ctx context.Context, evt *livekit.
 	return nil
 }
 
-func (s *MeetingService) ListUserMeetings(ctx context.Context, userID string) ([]*domain.Meeting, error) {
+func (s *MeetingService) ListUserMeetings(ctx context.Context, userID string, filter domain.ListMeetingsFilter) (*domain.ListMeetingsPage, error) {
 	if userID == "" {
 		return nil, domain.ErrUnauthorized
 	}
-	return s.repo.ListMeetingsForUser(ctx, userID, 50)
+
+	status := domain.ListMeetingsStatus(strings.ToLower(strings.TrimSpace(string(filter.Status))))
+	switch status {
+	case "", domain.ListStatusAll, domain.ListStatusOpen, domain.ListStatusEnded:
+	default:
+		return nil, fmt.Errorf("%w: status must be open, ended, or all", domain.ErrInvalidInput)
+	}
+
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	offset := filter.Offset
+	if offset < 0 || offset > MaxListOffset {
+		return nil, fmt.Errorf("%w: offset must be between 0 and %d", domain.ErrInvalidInput, MaxListOffset)
+	}
+
+	normalized := domain.ListMeetingsFilter{
+		Status: status,
+		Limit:  limit,
+		Offset: offset,
+	}
+	meetings, total, err := s.repo.ListMeetingsForUser(ctx, userID, normalized)
+	if err != nil {
+		return nil, err
+	}
+	if meetings == nil {
+		meetings = []*domain.Meeting{}
+	}
+
+	return &domain.ListMeetingsPage{
+		Meetings: meetings,
+		Total:    total,
+		Limit:    limit,
+		Offset:   offset,
+		HasMore:  offset+len(meetings) < total,
+	}, nil
 }
 
 func mintRealtimeToken(secret []byte, roomName, userID, name, role string, ttl time.Duration) (string, error) {

@@ -22,6 +22,7 @@ export function useMeetingChat({
   isChatOpen,
   enabled = true,
   onControlEvent,
+  onUnreadMessage,
 }) {
   const [messages, setMessages] = useState([]);
   const [status, setStatus] = useState('connecting'); // 'connecting' | 'connected' | 'reconnecting' | 'error'
@@ -32,6 +33,7 @@ export function useMeetingChat({
   const isChatOpenRef = useRef(isChatOpen);
   const currentUserIdRef = useRef(currentUserId);
   const onControlEventRef = useRef(onControlEvent);
+  const onUnreadMessageRef = useRef(onUnreadMessage);
   const errorTimerRef = useRef(null);
   const seenKeysRef = useRef(new Set());
 
@@ -56,6 +58,10 @@ export function useMeetingChat({
   useEffect(() => {
     onControlEventRef.current = onControlEvent;
   }, [onControlEvent]);
+
+  useEffect(() => {
+    onUnreadMessageRef.current = onUnreadMessage;
+  }, [onUnreadMessage]);
 
   useEffect(() => {
     seenKeysRef.current = new Set();
@@ -163,6 +169,7 @@ export function useMeetingChat({
             frame.sender_id !== currentUserIdRef.current
           ) {
             setUnreadCount((c) => c + 1);
+            onUnreadMessageRef.current?.(frame);
           }
           return;
         }

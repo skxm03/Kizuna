@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   VideoTrack,
   isTrackReference,
@@ -9,6 +10,72 @@ import { ConnectionQuality, Track } from 'livekit-client';
 import { MicOff, Pin, PinOff, WifiLow, WifiOff } from 'lucide-react';
 import { resolveParticipantRole } from './stage-layout';
 
+const LOCAL_RMS_THRESHOLD = 0.02;
+const LOCAL_HOLD_MS = 250;
+
+function useLocalSpeaking(mediaStreamTrack) {
+  const [speaking, setSpeaking] = useState(false);
+
+  useEffect(() => {
+    if (!mediaStreamTrack || mediaStreamTrack.readyState !== 'live') {
+      setSpeaking(false);
+      return undefined;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return undefined;
+
+    let ctx;
+    let source;
+    let timerId;
+    let lastActiveAt = 0;
+
+    try {
+      ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      source = ctx.createMediaStreamSource(new MediaStream([mediaStreamTrack]));
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      const data = new Uint8Array(analyser.fftSize);
+      timerId = window.setInterval(() => {
+        analyser.getByteTimeDomainData(data);
+        let sumSq = 0;
+        for (let i = 0; i < data.length; i += 1) {
+          const v = (data[i] - 128) / 128;
+          sumSq += v * v;
+        }
+        const rms = Math.sqrt(sumSq / data.length);
+        const now = performance.now();
+        if (rms >= LOCAL_RMS_THRESHOLD) {
+          lastActiveAt = now;
+          setSpeaking(true);
+        } else if (now - lastActiveAt > LOCAL_HOLD_MS) {
+          setSpeaking(false);
+        }
+      }, 40);
+    } catch {
+      setSpeaking(false);
+    }
+
+    return () => {
+      if (timerId) window.clearInterval(timerId);
+      try {
+        source?.disconnect();
+      } catch {
+        // ignore disconnect errors during teardown
+      }
+      ctx?.close().catch(() => {});
+      setSpeaking(false);
+    };
+  }, [mediaStreamTrack]);
+
+  return speaking;
+}
+
 export function ParticipantTile({
   trackRef,
   hostId,
@@ -17,12 +84,21 @@ export function ParticipantTile({
   compact = false,
 }) {
   const { participant } = trackRef;
-  const isSpeaking = useIsSpeaking(participant);
+  const serverSpeaking = useIsSpeaking(participant);
   const { quality } = useConnectionQualityIndicator({ participant });
   const { isMuted: isMicMuted } = useTrackMutedIndicator({
     participant,
     source: Track.Source.Microphone,
   });
+
+  const localMicTrack =
+    participant.isLocal && !isMicMuted
+      ? participant.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack || null
+      : null;
+  const localSpeaking = useLocalSpeaking(localMicTrack);
+  const isSpeaking = participant.isLocal
+    ? !isMicMuted && (localSpeaking || serverSpeaking)
+    : serverSpeaking;
 
   const hasVideo = isTrackReference(trackRef) && !trackRef.publication.isMuted;
   const role = resolveParticipantRole(participant.identity, hostId);
@@ -33,13 +109,7 @@ export function ParticipantTile({
     quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost;
 
   return (
-    <div
-      className={`group relative h-full w-full overflow-hidden bg-[var(--s1)] transition-colors ${
-        isSpeaking
-          ? 'border-2 border-[var(--red)]'
-          : 'border border-[var(--rule)]'
-      }`}
-    >
+    <div className="group relative h-full w-full overflow-hidden bg-[var(--s1)]">
       {hasVideo ? (
         <VideoTrack
           trackRef={trackRef}
@@ -50,8 +120,8 @@ export function ParticipantTile({
       ) : (
         <div className="flex h-full w-full items-center justify-center text-[var(--ink2)]">
           <div
-            className={`flex items-center justify-center bg-[var(--s2)] font-ui font-semibold text-[var(--ink)] ${
-              compact ? 'h-10 w-10 text-base' : 'h-16 w-16 text-2xl'
+            className={`flex items-center justify-center rounded-full border border-[var(--rule)] bg-[var(--s2)]/70 font-display font-medium text-[var(--ink)] ${
+              compact ? 'h-11 w-11 text-lg' : 'h-20 w-20 text-3xl'
             }`}
           >
             {initial}
@@ -59,11 +129,19 @@ export function ParticipantTile({
         </div>
       )}
 
+      {/* Active-speaker frame rendered above VideoTrack so the border is never occluded by video */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-0 z-10 border-2 border-[var(--red)] transition-opacity ${
+          isSpeaking ? 'opacity-100 duration-75' : 'opacity-0 duration-200'
+        }`}
+      />
+
       {/* Top-right controls: Signal warning + Pin / Unpin */}
-      <div className="absolute top-2 right-2 flex items-center gap-1.5">
+      <div className="absolute top-3 right-3 flex items-center gap-1.5">
         {isPoorSignal && (
           <span
-            className="flex items-center gap-1 border border-[var(--rule)] bg-[var(--bg)]/90 px-2 py-1 text-[10px] font-medium text-[var(--warn)]"
+            className="flex items-center gap-1 bg-[var(--bg)]/80 px-2 py-1 text-[10px] font-medium text-[var(--warn)]"
             title={
               quality === ConnectionQuality.Lost
                 ? 'Connection lost'
@@ -85,10 +163,10 @@ export function ParticipantTile({
           <button
             type="button"
             onClick={() => onTogglePin(participant.identity)}
-            className={`hidden h-7 w-7 cursor-pointer items-center justify-center border border-[var(--rule-strong)] transition-opacity [@media(hover:hover)_and_(pointer:fine)]:flex ${
+            className={`hidden h-8 w-8 cursor-pointer items-center justify-center transition-[opacity,background-color,color] [@media(hover:hover)_and_(pointer:fine)]:flex ${
               isPinned
-                ? 'bg-[var(--red)] text-white opacity-100'
-                : 'bg-[var(--bg)]/90 text-[var(--ink)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                ? 'bg-[var(--ink)] text-[var(--bg)] opacity-100'
+                : 'bg-[var(--bg)]/75 text-[var(--ink2)] opacity-0 hover:bg-[var(--bg)] hover:text-[var(--ink)] group-hover:opacity-100 focus-visible:opacity-100'
             }`}
             title={isPinned ? 'Unpin participant' : 'Pin participant to stage'}
             aria-label={
@@ -105,7 +183,7 @@ export function ParticipantTile({
       </div>
 
       {/* Bottom-left identity & mute status */}
-      <div className="absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] items-center gap-1.5 bg-[var(--bg)]/90 px-2.5 py-1 font-ui text-xs font-medium text-[var(--ink)]">
+      <div className="absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 bg-[var(--bg)]/75 px-2.5 py-1 font-ui text-xs font-medium text-[var(--ink)]">
         <span className="truncate">
           {displayName}
           {participant.isLocal ? ' (You)' : ''}

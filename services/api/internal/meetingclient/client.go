@@ -26,11 +26,13 @@ const maxMeetingRespBytes = 16 * 1024
 
 // MeetingInfo is the subset of meeting state services/api needs for invitation checks.
 type MeetingInfo struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	RoomName string `json:"room_name"`
-	HostID   string `json:"host_id"`
-	Status   string `json:"status"`
+	ID              string     `json:"id"`
+	Title           string     `json:"title"`
+	RoomName        string     `json:"room_name"`
+	HostID          string     `json:"host_id"`
+	Status          string     `json:"status"`
+	ScheduledFor    *time.Time `json:"scheduled_for,omitempty"`
+	DurationMinutes int        `json:"duration_minutes,omitempty"`
 }
 
 // Client queries services/meeting over HTTP without direct cross-service SQL access.

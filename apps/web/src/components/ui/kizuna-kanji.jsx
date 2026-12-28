@@ -1,123 +1,63 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-
-/**
- * Authentic 11-stroke calligraphy paths for 絆 (U+7D46, Kizuna — "the bond").
- * Stroke paths from KanjiVG (http://kanjivg.tagaini.net) by Ulrich Apel,
- * licensed under Creative Commons Attribution-Share Alike 3.0 (CC BY-SA 3.0).
- */
-const KIZUNA_STROKES = [
-  // Left radical: 糸 (Thread, strokes 1–6)
-  {
-    id: 's1',
-    d: 'M28.4,12.17c0.36,1.42,0.1,2.82-0.68,4.26c-3.96,7.31-8.96,14.06-13.78,19.51c-1.12,1.27-0.66,3.31,0.81,3.84c3.79,1.38,9.06,3.16,12.1,5.58',
-    delay: 60,
-    duration: 165,
-    width: 5.4,
-  },
-  {
-    id: 's2',
-    d: 'M39.18,23.86c0.87,1.74,0.12,3.21-0.82,4.66c-6.09,9.36-15.57,22.48-22.77,30.55c-1.05,1.18-0.66,3.92,2.03,2.99c4.76-1.64,15.58-5.06,21.71-6.63',
-    delay: 205,
-    duration: 210,
-    width: 5.8,
-  },
-  {
-    id: 's3',
-    d: 'M34.25,46.25c3.35,2.43,8.66,9.97,9.5,13.75',
-    delay: 395,
-    duration: 95,
-    width: 5.1,
-  },
-  {
-    id: 's4',
-    d: 'M28.89,61.62c0.87,0.87,1.23,2.51,1.23,3.84c0,8.21-0.07,21.26-0.1,28.67c-0.01,2.34-0.02,4.12-0.02,5',
-    delay: 475,
-    duration: 145,
-    width: 5.7,
-  },
-  {
-    id: 's5',
-    d: 'M21.35,72.6c0.27,1.4,0.02,2.28-0.41,3.47c-1.61,4.49-6.3,12.35-8.95,16.12',
-    delay: 605,
-    duration: 105,
-    width: 5.1,
-  },
-  {
-    id: 's6',
-    d: 'M37.38,69.88c4.27,3.33,7.55,11.08,8.55,14.1',
-    delay: 695,
-    duration: 100,
-    width: 5.1,
-  },
-  // Right component: 半 (Half, strokes 7–11) — brief brush-lift breath after 糸
-  {
-    id: 's7',
-    d: 'M60.49,22.75c0.13,1.11-0.04,2.17-0.61,3.12c-2.62,4.38-7.47,9.8-13.88,14.88',
-    delay: 845,
-    duration: 115,
-    width: 5.2,
-  },
-  {
-    id: 's8',
-    d: 'M81.09,21.04c5.34,2.68,13.81,11.01,15.15,15.17',
-    delay: 945,
-    duration: 110,
-    width: 5.2,
-  },
-  {
-    id: 's9',
-    d: 'M55.31,45.2c1.72,0.46,3.56,0.26,5.3,0.12c8.13-0.64,17.87-1.38,26.02-1.66c1.66-0.06,3.25-0.06,4.89,0.21',
-    delay: 1040,
-    duration: 145,
-    width: 5.6,
-  },
-  {
-    id: 's10',
-    d: 'M49,65.23c1.94,0.61,4.14,0.6,6.12,0.48c9.85-0.6,30.11-2.14,37.88-2.56c1.88-0.1,4.25-0.03,5.5,0.5',
-    delay: 1165,
-    duration: 160,
-    width: 5.8,
-  },
-  {
-    id: 's11',
-    d: 'M69.62,11.75c1.13,1.13,1.46,2.62,1.46,3.69c0,0.84,0.02,53.37,0.03,75.31c0,4.3,0,7.42,0,8.75',
-    delay: 1305,
-    duration: 215,
-    width: 6.0,
-  },
-];
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { KIZUNA_STROKES } from './kizuna-strokes';
 
 // Last stroke ends at 1305 + 215 = 1520ms; brief 60ms settle before flying into place
 const DRAW_COMPLETE_MS = 1580;
 const FLIGHT_DURATION_MS = 720;
 
 export function KizunaKanji({ animated = false, className = '' }) {
+  const uid = useId().replace(/:/g, '');
+
   return (
     <svg
       viewBox="0 0 109 109"
       fill="none"
       aria-hidden="true"
-      className={className}
+      className={`overflow-visible ${className}`}
     >
-      {KIZUNA_STROKES.map((stroke) => (
-        <path
-          key={stroke.id}
-          d={stroke.d}
-          stroke="currentColor"
-          strokeWidth={stroke.width}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          pathLength={animated ? '100' : undefined}
-          className={animated ? 'kizuna-kanji-stroke' : undefined}
-          style={
-            animated
-              ? {
+      {animated && (
+        <defs>
+          {KIZUNA_STROKES.map((stroke) => (
+            <mask
+              key={stroke.id}
+              id={`kizuna-mask-${uid}-${stroke.id}`}
+              maskUnits="userSpaceOnUse"
+              x="-10"
+              y="-10"
+              width="129"
+              height="129"
+            >
+              <path
+                d={stroke.d}
+                stroke="#ffffff"
+                strokeWidth={stroke.maskWidth}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                pathLength="100"
+                className="kizuna-kanji-stroke"
+                style={{
                   '--stroke-delay': `${stroke.delay}ms`,
                   '--stroke-duration': `${stroke.duration}ms`,
-                }
-              : undefined
-          }
-        />
+                }}
+              />
+            </mask>
+          ))}
+        </defs>
+      )}
+      {KIZUNA_STROKES.map((stroke) => (
+        <g
+          key={stroke.id}
+          fill="currentColor"
+          mask={animated ? `url(#kizuna-mask-${uid}-${stroke.id})` : undefined}
+        >
+          {stroke.bristles.map((bristle, idx) => (
+            <path
+              key={idx}
+              d={bristle.d}
+              fillOpacity={bristle.opacity < 1 ? bristle.opacity : undefined}
+            />
+          ))}
+        </g>
       ))}
     </svg>
   );

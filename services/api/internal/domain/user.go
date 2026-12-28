@@ -19,6 +19,7 @@ var (
 	ErrInvalidInput              = errors.New("invalid input")
 	ErrUnauthorized              = errors.New("unauthorized")
 	ErrForbidden                 = errors.New("forbidden")
+	ErrUserNotFound              = errors.New("user not found")
 	ErrParticipantRemoved        = errors.New("you have been removed from this meeting")
 	ErrMeetingNotFound           = errors.New("meeting not found")
 	ErrMeetingEnded              = errors.New("meeting has ended")
@@ -28,6 +29,7 @@ var (
 	ErrInvitationExpired         = errors.New("invitation has expired")
 	ErrInvitationAlreadyAccepted = errors.New("invitation has already been accepted")
 	ErrTooManyInvitations        = errors.New("meeting invitation limit exceeded")
+	ErrRateLimited               = errors.New("invitation rate limit exceeded")
 )
 
 // User represents a Kizuna user account.

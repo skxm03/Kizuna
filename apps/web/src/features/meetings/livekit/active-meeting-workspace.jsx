@@ -27,6 +27,36 @@ import { MeetingControls } from './meeting-controls';
 import { useMeetingChat } from './use-meeting-chat';
 import { classifyDisconnectReason } from './chat-state';
 
+const MEETING_SOUND_URLS = {
+  join: '/sounds/zen-start.mp3',
+  leave: '/sounds/zen-stop.mp3',
+  message: '/sounds/zen-notification.mp3',
+};
+const meetingSoundCache = {};
+const meetingSoundLastPlayed = {};
+
+function playMeetingSound(kind) {
+  const url = MEETING_SOUND_URLS[kind];
+  if (!url || typeof Audio === 'undefined') return;
+  const now = Date.now();
+  if (now - (meetingSoundLastPlayed[kind] || 0) < 250) return;
+  meetingSoundLastPlayed[kind] = now;
+
+  try {
+    let audio = meetingSoundCache[kind];
+    if (!audio) {
+      audio = new Audio(url);
+      audio.preload = 'auto';
+      audio.volume = 0.55;
+      meetingSoundCache[kind] = audio;
+    }
+    audio.currentTime = 0;
+    audio.play()?.catch(() => {});
+  } catch {
+    // ignore browser audio restriction errors
+  }
+}
+
 function useHeaderElapsed(startedAt) {
   const [elapsed, setElapsed] = useState('00:00');
 
@@ -224,8 +254,14 @@ function JoinLeaveToasts() {
       timersRef.current.set(id, timer);
     };
 
-    const onConnected = (p) => pushToast('joined', p);
-    const onDisconnected = (p) => pushToast('left', p);
+    const onConnected = (p) => {
+      pushToast('joined', p);
+      playMeetingSound('join');
+    };
+    const onDisconnected = (p) => {
+      pushToast('left', p);
+      playMeetingSound('leave');
+    };
 
     room.on(RoomEvent.ParticipantConnected, onConnected);
     room.on(RoomEvent.ParticipantDisconnected, onDisconnected);
@@ -543,6 +579,12 @@ export function ActiveMeetingWorkspace({
     () => meeting?.allow_screen_share ?? true
   );
   const [isUpdatingScreenShare, setIsUpdatingScreenShare] = useState(false);
+  const [accessMode, setAccessMode] = useState(
+    () => meeting?.access_mode || 'open'
+  );
+  const [isUpdatingAccessMode, setIsUpdatingAccessMode] = useState(false);
+  const [pendingJoinRequests, setPendingJoinRequests] = useState([]);
+  const [decidingRequestIds, setDecidingRequestIds] = useState(() => new Set());
   const [mutingIds, setMutingIds] = useState(() => new Set());
   const [hostActionError, setHostActionError] = useState('');
   const [removeTarget, setRemoveTarget] = useState(null);
@@ -562,6 +604,7 @@ export function ActiveMeetingWorkspace({
 
   const terminalHandledRef = useRef(false);
   const explicitLeaveRef = useRef(false);
+  const hasPlayedSelfJoinRef = useRef(false);
   const unmountedRef = useRef(false);
   const autoRecoverAttemptedRef = useRef(false);
   const autoRecoverInFlightRef = useRef(false);
@@ -602,6 +645,31 @@ export function ActiveMeetingWorkspace({
       setAllowScreenShare(meeting.allow_screen_share);
     }
   }, [meeting?.allow_screen_share]);
+
+  useEffect(() => {
+    if (meeting?.access_mode === 'open' || meeting?.access_mode === 'approval') {
+      setAccessMode(meeting.access_mode);
+    }
+  }, [meeting?.access_mode]);
+
+  const loadPendingJoinRequests = useCallback(async () => {
+    if (!isHost || !roomId) return;
+    try {
+      const res = await apiClient.get(
+        `/api/v1/meetings/${encodeURIComponent(roomId)}/join-requests`
+      );
+      if (unmountedRef.current) return;
+      setPendingJoinRequests(Array.isArray(res.data?.requests) ? res.data.requests : []);
+    } catch {
+      // Non-fatal: live control events still deliver new requests
+    }
+  }, [isHost, roomId]);
+
+  useEffect(() => {
+    if (isHost) {
+      loadPendingJoinRequests();
+    }
+  }, [isHost, loadPendingJoinRequests]);
 
   useEffect(() => {
     const timers = noticeTimersRef.current;
@@ -681,12 +749,48 @@ export function ActiveMeetingWorkspace({
             );
           }
           break;
+        case 'access_mode_policy':
+          setAccessMode(ctrl.accessMode);
+          onMeetingUpdate?.((prev) =>
+            prev ? { ...prev, access_mode: ctrl.accessMode } : prev
+          );
+          if (ctrl.accessMode === 'open') {
+            setPendingJoinRequests([]);
+          }
+          break;
+        case 'join_requested':
+          if (isHost && ctrl.userId) {
+            setPendingJoinRequests((prev) => {
+              if (prev.some((r) => r.user_id === ctrl.userId)) return prev;
+              return [
+                ...prev,
+                {
+                  user_id: ctrl.userId,
+                  display_name: ctrl.displayName || 'Attendee',
+                  status: 'pending',
+                },
+              ];
+            });
+            playMeetingSound('message');
+          }
+          break;
+        case 'join_request_resolved':
+          if (isHost && ctrl.userId) {
+            setPendingJoinRequests((prev) =>
+              prev.filter((r) => r.user_id !== ctrl.userId)
+            );
+          }
+          break;
         default:
           break;
       }
     },
-    [isHost, handlePolicySync, pushControlNotice, triggerEndedOnce, triggerRemovedOnce]
+    [isHost, handlePolicySync, onMeetingUpdate, pushControlNotice, triggerEndedOnce, triggerRemovedOnce]
   );
+
+  const handleUnreadChatMessage = useCallback(() => {
+    playMeetingSound('message');
+  }, []);
 
   const chat = useMeetingChat({
     roomName: meeting?.room_name || roomId,
@@ -695,6 +799,7 @@ export function ActiveMeetingWorkspace({
     isChatOpen: activeDrawerTab === 'chat',
     enabled: !disconnectError,
     onControlEvent: handleControlEvent,
+    onUnreadMessage: handleUnreadChatMessage,
   });
 
   const handleMuteParticipant = useCallback(
@@ -779,6 +884,69 @@ export function ActiveMeetingWorkspace({
     [roomId, onMeetingUpdate, showHostActionError]
   );
 
+  const handleToggleAccessMode = useCallback(
+    async (nextMode) => {
+      setHostActionError('');
+      setIsUpdatingAccessMode(true);
+      try {
+        const res = await apiClient.patch(
+          `/api/v1/meetings/${encodeURIComponent(roomId)}/settings`,
+          { access_mode: nextMode }
+        );
+        const updated = res.data?.meeting;
+        const resolvedMode = updated?.access_mode || nextMode;
+        setAccessMode(resolvedMode);
+        if (updated) {
+          onMeetingUpdate?.(updated);
+        }
+        if (resolvedMode === 'open') {
+          setPendingJoinRequests([]);
+        }
+      } catch (err) {
+        showHostActionError(
+          err.response?.data?.message ||
+            'Could not update meeting access setting.'
+        );
+      } finally {
+        setIsUpdatingAccessMode(false);
+      }
+    },
+    [roomId, onMeetingUpdate, showHostActionError]
+  );
+
+  const handleDecideJoinRequest = useCallback(
+    async (targetUserId, decision) => {
+      if (!targetUserId) return;
+      setHostActionError('');
+      setDecidingRequestIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetUserId);
+        return next;
+      });
+      try {
+        await apiClient.post(
+          `/api/v1/meetings/${encodeURIComponent(roomId)}/join-requests/${encodeURIComponent(targetUserId)}`,
+          { decision }
+        );
+        setPendingJoinRequests((prev) =>
+          prev.filter((r) => r.user_id !== targetUserId)
+        );
+      } catch (err) {
+        showHostActionError(
+          err.response?.data?.message ||
+            'Could not update join request. Please try again.'
+        );
+      } finally {
+        setDecidingRequestIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetUserId);
+          return next;
+        });
+      }
+    },
+    [roomId, showHostActionError]
+  );
+
   const { micEnabled, camEnabled, audioDeviceId, videoDeviceId, audioOutputId } =
     initialMedia;
 
@@ -832,6 +1000,7 @@ export function ActiveMeetingWorkspace({
     setIsEnding(true);
     try {
       await onEndMeetingForAll();
+      playMeetingSound('leave');
       setShowEndDialog(false);
     } catch (err) {
       setEndError(err?.message || 'Failed to end the meeting. Please try again.');
@@ -842,12 +1011,17 @@ export function ActiveMeetingWorkspace({
 
   const handleLeaveClick = useCallback((opts) => {
     explicitLeaveRef.current = true;
+    playMeetingSound('leave');
     onLeaveRoomRef.current?.(opts);
   }, []);
 
   const handleRoomConnected = useCallback(() => {
     autoRecoverAttemptedRef.current = false;
     setIsAutoRecovering(false);
+    if (!hasPlayedSelfJoinRef.current) {
+      hasPlayedSelfJoinRef.current = true;
+      playMeetingSound('join');
+    }
   }, []);
 
   const handleRejoinClick = useCallback(async () => {
@@ -1080,6 +1254,64 @@ export function ActiveMeetingWorkspace({
         <JoinLeaveToasts />
         <ControlNoticeToasts notices={controlNotices} />
 
+        {isHost &&
+          pendingJoinRequests.length > 0 &&
+          activeDrawerTab !== 'people' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="absolute right-4 bottom-4 z-30 flex w-72 flex-col gap-2"
+            >
+              {pendingJoinRequests.slice(0, 2).map((req) => {
+                const isBusy = decidingRequestIds.has(req.user_id);
+                return (
+                  <div
+                    key={req.user_id}
+                    className="kizuna-toast flex items-center justify-between gap-3 border border-[var(--rule)] bg-[var(--bg)] px-3.5 py-2.5 shadow-lg"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-[var(--ink)]">
+                        {req.display_name || 'Attendee'}
+                      </div>
+                      <div className="text-[11px] text-[var(--ink2)]">
+                        Wants to join
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleDecideJoinRequest(req.user_id, 'deny')}
+                        className="cursor-pointer px-2 py-1 text-xs text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)] disabled:opacity-40"
+                      >
+                        Deny
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          handleDecideJoinRequest(req.user_id, 'approve')
+                        }
+                        className="cursor-pointer bg-[var(--ink)] px-2.5 py-1 text-xs font-medium text-[var(--bg)] transition-opacity hover:opacity-90 disabled:opacity-40"
+                      >
+                        Admit
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {pendingJoinRequests.length > 2 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawerTab('people')}
+                  className="cursor-pointer border border-[var(--rule)] bg-[var(--bg)] px-3 py-1.5 text-left text-xs text-[var(--ink2)] shadow-lg hover:text-[var(--ink)]"
+                >
+                  +{pendingJoinRequests.length - 2} more waiting
+                </button>
+              )}
+            </div>
+          )}
+
         <VideoStage
           layoutMode={layoutMode}
           hostId={meeting?.host_id}
@@ -1104,9 +1336,15 @@ export function ActiveMeetingWorkspace({
           copiedLink={copiedLink}
           allowScreenShare={allowScreenShare}
           isUpdatingScreenShare={isUpdatingScreenShare}
+          accessMode={accessMode}
+          isUpdatingAccessMode={isUpdatingAccessMode}
+          pendingJoinRequests={pendingJoinRequests}
+          decidingRequestIds={decidingRequestIds}
           hostActionError={hostActionError}
           mutingIds={mutingIds}
           onToggleScreenSharePolicy={handleToggleScreenSharePolicy}
+          onToggleAccessMode={handleToggleAccessMode}
+          onDecideJoinRequest={handleDecideJoinRequest}
           onMuteParticipant={handleMuteParticipant}
           onRequestRemoveParticipant={handleRequestRemoveParticipant}
           chat={chat}
@@ -1123,6 +1361,7 @@ export function ActiveMeetingWorkspace({
         canShareScreen={allowScreenShare}
         isPresenting={isPresenting}
         unreadChatCount={chat.unreadCount}
+        pendingJoinCount={isHost ? pendingJoinRequests.length : 0}
         layoutMode={layoutMode}
         onToggleLayout={() =>
           setLayoutMode((m) => (m === 'grid' ? 'speaker' : 'grid'))

@@ -31,7 +31,7 @@ jobs:
         run: npm run lint
 
       - name: Run Frontend Unit Tests
-        run: node --test src/lib/api-error.test.js src/features/meetings/livekit/chat-state.test.js src/features/meetings/livekit/stage-layout.test.js
+        run: node --test src/lib/api-error.test.js src/lib/calendar.test.js src/features/meetings/livekit/chat-state.test.js src/features/meetings/livekit/stage-layout.test.js
 
       - name: Verify production build
         run: npm run build
@@ -58,7 +58,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26'
           cache-dependency-path: services/api/go.sum
 
       - name: Download dependencies
@@ -95,7 +95,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26'
           cache-dependency-path: services/meeting/go.sum
 
       - name: Download dependencies
@@ -132,7 +132,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26'
           cache-dependency-path: services/realtime/go.sum
 
       - name: Download dependencies

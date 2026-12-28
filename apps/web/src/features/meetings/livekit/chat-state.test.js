@@ -124,6 +124,37 @@ describe('classifyControlFrame', () => {
       ),
       { action: 'screen_share_policy', allowScreenShare: false }
     );
+    assert.deepEqual(
+      classifyControlFrame(
+        { type: 'control.access_mode_policy', access_mode: 'approval' },
+        'usr_1'
+      ),
+      { action: 'access_mode_policy', accessMode: 'approval' }
+    );
+    assert.deepEqual(
+      classifyControlFrame(
+        {
+          type: 'control.join_requested',
+          target_id: 'usr_host',
+          requester_id: 'usr_2',
+          requester_name: 'Alice',
+        },
+        'usr_host'
+      ),
+      { action: 'join_requested', userId: 'usr_2', displayName: 'Alice' }
+    );
+    assert.equal(
+      classifyControlFrame(
+        {
+          type: 'control.join_requested',
+          target_id: 'usr_host',
+          requester_id: 'usr_2',
+          requester_name: 'Alice',
+        },
+        'usr_other'
+      ),
+      null
+    );
     assert.equal(
       classifyControlFrame({ type: 'chat.message', content: 'hi' }, 'usr_1'),
       null

@@ -6,15 +6,18 @@ import "time"
 type EventType string
 
 const (
-	EventAuth                      EventType = "auth"
-	EventAuthOK                    EventType = "auth.ok"
-	EventChatSend                  EventType = "chat.send"
-	EventChatMessage               EventType = "chat.message"
-	EventControlParticipantMuted   EventType = "control.participant_muted"
-	EventControlParticipantRemoved EventType = "control.participant_removed"
-	EventControlScreenSharePolicy  EventType = "control.screen_share_policy"
-	EventControlMeetingEnded       EventType = "control.meeting_ended"
-	EventError                     EventType = "error"
+	EventAuth                       EventType = "auth"
+	EventAuthOK                     EventType = "auth.ok"
+	EventChatSend                   EventType = "chat.send"
+	EventChatMessage                EventType = "chat.message"
+	EventControlParticipantMuted    EventType = "control.participant_muted"
+	EventControlParticipantRemoved  EventType = "control.participant_removed"
+	EventControlScreenSharePolicy   EventType = "control.screen_share_policy"
+	EventControlAccessModePolicy    EventType = "control.access_mode_policy"
+	EventControlJoinRequested       EventType = "control.join_requested"
+	EventControlJoinRequestResolved EventType = "control.join_request_resolved"
+	EventControlMeetingEnded        EventType = "control.meeting_ended"
+	EventError                      EventType = "error"
 )
 
 // Event is a generic envelope for realtime WebSocket broadcasts and control events.

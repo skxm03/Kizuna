@@ -14,6 +14,7 @@ var (
 	ErrSessionNotFound = errors.New("session not found")
 	ErrSessionRevoked  = errors.New("session has been revoked")
 	ErrSessionExpired  = errors.New("session has expired")
+	ErrSessionConflict = errors.New("session rotated concurrently")
 	ErrBreachDetected  = errors.New("refresh token reuse detected: security breach")
 )
 
@@ -149,6 +150,19 @@ func (m *SessionManager) RotateSession(ctx context.Context, presentedRawToken, u
 	session.RotationCounter++
 
 	if err := m.store.UpdateSession(ctx, session); err != nil {
+		// Another concurrent refresh already rotated this session; check grace period cleanly.
+		if errors.Is(err, ErrSessionConflict) {
+			latest, fetchErr := m.store.FindByTokenHash(ctx, presentedHash)
+			if fetchErr == nil && latest.RevokedAt == nil &&
+				latest.PreviousTokenHash != nil && *latest.PreviousTokenHash == presentedHash &&
+				latest.RotatedAt != nil && time.Since(*latest.RotatedAt) < m.gracePeriod {
+				accessToken, mintErr := m.signer.Mint(latest.UserID)
+				if mintErr != nil {
+					return AuthTokens{}, fmt.Errorf("failed to mint access token during concurrent grace: %w", mintErr)
+				}
+				return AuthTokens{AccessToken: accessToken, RefreshToken: ""}, nil
+			}
+		}
 		return AuthTokens{}, fmt.Errorf("failed to update rotated session: %w", err)
 	}
 

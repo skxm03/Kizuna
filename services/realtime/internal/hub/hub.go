@@ -243,7 +243,7 @@ func (h *RoomHub) Shutdown() {
 	h.mu.Unlock()
 
 	for _, c := range clients {
-		c.Close()
+		c.CloseWithCode(1001, "server shutting down")
 	}
 	for _, cancel := range cancels {
 		cancel()
@@ -312,8 +312,10 @@ func (h *RoomHub) broadcastRaw(roomName string, expected *roomEntry, payload []b
 	}
 
 	switch env.Type {
-	case domain.EventControlParticipantMuted:
-		// Target-focused privacy: deliver mute notice only to the muted Attendee's sockets.
+	case domain.EventControlParticipantMuted,
+		domain.EventControlJoinRequested,
+		domain.EventControlJoinRequestResolved:
+		// Target-focused privacy: deliver mute notices and host knock prompts only to target_id's sockets.
 		for client := range entry.clients {
 			if client.ID != env.TargetID {
 				continue

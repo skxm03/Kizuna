@@ -59,8 +59,8 @@ func TestInvitationHandler_EndToEndHTTP(t *testing.T) {
 	authRepo := newFakeAuthRepo()
 	authRepo.users[hostID] = &domain.User{ID: hostID, Email: "host@club.edu", Name: "Host"}
 	sessionMgr := auth.NewSessionManager(authRepo, signer, 10*time.Second, time.Hour)
-	googleClient := auth.NewGoogleClient(auth.GoogleConfig{})
-	authHandler := handler.NewAuthHandler(sessionMgr, googleClient, authRepo, signer, "http://localhost:5173", "http://localhost:5173", false)
+	kaelClient := auth.NewKaelClient(auth.KaelConfig{})
+	authHandler := handler.NewAuthHandler(sessionMgr, kaelClient, authRepo, signer, "http://localhost:5173", "http://localhost:5173", false)
 
 	mc := &stubMeetingClient{
 		meeting: &meetingclient.MeetingInfo{

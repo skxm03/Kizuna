@@ -11,7 +11,13 @@
     "status": {
       "type": "string",
       "enum": ["scheduled", "active", "ended"]
-    }
+    },
+    "access_mode": {
+      "type": "string",
+      "enum": ["open", "approval"]
+    },
+    "scheduled_for": { "type": ["string", "null"], "format": "date-time" },
+    "duration_minutes": { "type": "integer", "minimum": 15, "maximum": 480 }
   },
   "required": ["id", "title", "host_id", "room_name", "status"]
 }

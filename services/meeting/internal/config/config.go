@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -137,15 +138,20 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// DSN returns the PostgreSQL connection string.
+// DSN returns the PostgreSQL connection string with properly escaped credentials.
 func (c *Config) DSN() string {
-	return fmt.Sprintf("postgres://%s:%s@%s/%s?sslmode=%s",
-		c.PostgresUser,
-		c.PostgresPass,
-		net.JoinHostPort(c.PostgresHost, c.PostgresPort),
-		c.PostgresDB,
-		c.PostgresSSL,
-	)
+	u := &url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(c.PostgresUser, c.PostgresPass),
+		Host:   net.JoinHostPort(c.PostgresHost, c.PostgresPort),
+		Path:   "/" + c.PostgresDB,
+	}
+	q := u.Query()
+	if c.PostgresSSL != "" {
+		q.Set("sslmode", c.PostgresSSL)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // RedisAddr returns the host:port address for Redis.

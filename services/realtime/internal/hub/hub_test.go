@@ -256,6 +256,26 @@ func TestRoomHub_ControlEventRoutingAndEviction(t *testing.T) {
 		}
 	})
 
+	t.Run("control.join_requested delivers only to host target_id", func(t *testing.T) {
+		payload := []byte(`{"type":"control.join_requested","room":"ctrl-room-abc","actor_id":"usr_knocker","target_id":"usr_host","requester_id":"usr_knocker","requester_name":"Alice","seq":3}`)
+		broadcaster.PublishRaw(room, payload)
+
+		select {
+		case raw := <-hostClient.Send:
+			if string(raw) != string(payload) {
+				t.Errorf("host payload mismatch: %s", string(raw))
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatal("timed out waiting for join_requested on host")
+		}
+
+		select {
+		case raw := <-bystander.Send:
+			t.Fatalf("bystander should not receive join_requested, got %s", string(raw))
+		case <-time.After(40 * time.Millisecond):
+		}
+	})
+
 	t.Run("control.meeting_ended delivers to remaining clients and closes room with 4004", func(t *testing.T) {
 		payload := []byte(`{"type":"control.meeting_ended","room":"ctrl-room-abc","actor_id":"usr_host","seq":4}`)
 		broadcaster.PublishRaw(room, payload)

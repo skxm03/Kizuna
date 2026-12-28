@@ -1,6 +1,6 @@
 # Kizuna Load Testing (10, 25, and 40 Participants)
 
-This suite tests Kizuna's full backend stack (`nginx` + `api` + `meeting` + `realtime` + `postgres` + `redis`) at **10, 25, and 40 concurrent participants** inside a single active meeting room using `k6/websockets`.
+This suite tests Kizuna's full backend stack (`caddy` + `api` + `meeting` + `realtime` + `postgres` + `redis`) at **10, 25, and 40 concurrent participants** inside a single active meeting room using `k6/websockets`.
 
 ## Prerequisites
 

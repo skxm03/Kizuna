@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,6 +64,22 @@ type Server struct {
 	allowedOrigin string
 	upgrader      gorillaws.Upgrader
 	preAuthConns  atomic.Int64
+	activeConns   sync.WaitGroup
+}
+
+// Wait blocks until all active WebSocket read/write pumps finish or ctx expires.
+func (s *Server) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		s.activeConns.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // NewServer initializes a gorilla/websocket Server with strict Origin validation.
@@ -180,6 +197,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.activeConns.Add(1)
+	defer s.activeConns.Done()
+
 	writeDone := make(chan struct{})
 	go s.writePump(conn, client, writeDone)
 	s.readPump(conn, client, claims, writeDone)
@@ -223,13 +243,9 @@ func (s *Server) readPump(conn *gorillaws.Conn, client *hub.Client, claims *Real
 			return
 		}
 
-		// Enforce Realtime Token expiry on long-lived connections
+		// Enforce Realtime Token expiry on long-lived connections via writePump (sole writer on conn).
 		if time.Now().Unix() > claims.ExpiresAt {
-			_ = conn.WriteControl(
-				gorillaws.CloseMessage,
-				gorillaws.FormatCloseMessage(wsCloseUnauth, "token expired"),
-				time.Now().Add(writeWait),
-			)
+			client.CloseWithCode(wsCloseUnauth, "token expired")
 			return
 		}
 

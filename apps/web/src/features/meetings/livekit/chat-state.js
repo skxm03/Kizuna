@@ -101,6 +101,30 @@ export function classifyControlFrame(frame, currentUserId) {
         action: 'screen_share_policy',
         allowScreenShare: frame.allow_screen_share,
       };
+    case 'control.access_mode_policy':
+      if (frame.access_mode !== 'open' && frame.access_mode !== 'approval') return null;
+      return {
+        action: 'access_mode_policy',
+        accessMode: frame.access_mode,
+      };
+    case 'control.join_requested':
+      if (!frame.target_id || frame.target_id !== currentUserId || !frame.requester_id) {
+        return null;
+      }
+      return {
+        action: 'join_requested',
+        userId: frame.requester_id,
+        displayName: frame.requester_name || 'Attendee',
+      };
+    case 'control.join_request_resolved':
+      if (!frame.target_id || frame.target_id !== currentUserId || !frame.requester_id) {
+        return null;
+      }
+      return {
+        action: 'join_request_resolved',
+        userId: frame.requester_id,
+        decision: frame.decision || '',
+      };
     default:
       return null;
   }

@@ -1,16 +1,21 @@
--- Kizuna PostgreSQL initialization script
+-- Kizuna PostgreSQL initialization script (synced with api & meeting migrations)
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
 -- API Service Schema
 CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    kael_sub VARCHAR(255),
     email VARCHAR(255) NOT NULL UNIQUE,
     name VARCHAR(255) NOT NULL,
     avatar_url TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_kael_sub
+    ON users (kael_sub)
+    WHERE kael_sub IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -27,6 +32,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_previous_token_hash ON sessions(previous_token_hash)
     WHERE previous_token_hash IS NOT NULL;
 
@@ -69,6 +75,9 @@ CREATE TABLE IF NOT EXISTS meetings (
     room_name VARCHAR(255) NOT NULL UNIQUE,
     status VARCHAR(50) NOT NULL DEFAULT 'scheduled',
     allow_screen_share BOOLEAN NOT NULL DEFAULT TRUE,
+    access_mode VARCHAR(20) NOT NULL DEFAULT 'open',
+    scheduled_for TIMESTAMPTZ,
+    duration_minutes INT NOT NULL DEFAULT 60,
     empty_since TIMESTAMPTZ,
     started_at TIMESTAMPTZ,
     ended_at TIMESTAMPTZ,
@@ -80,8 +89,8 @@ CREATE INDEX IF NOT EXISTS idx_meetings_active_empty_since
     ON meetings (empty_since)
     WHERE status = 'active' AND empty_since IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_meetings_scheduled_created_at
-    ON meetings (created_at)
+CREATE INDEX IF NOT EXISTS idx_meetings_scheduled_effective_time
+    ON meetings (COALESCE(scheduled_for, created_at))
     WHERE status = 'scheduled';
 
 CREATE TABLE IF NOT EXISTS participants (
@@ -110,6 +119,22 @@ CREATE TABLE IF NOT EXISTS meeting_removals (
     removed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (meeting_id, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS meeting_join_requests (
+    meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL,
+    display_name VARCHAR(80) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    decided_by UUID,
+    decided_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (meeting_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_meeting_join_requests_pending
+    ON meeting_join_requests (meeting_id, created_at ASC)
+    WHERE status = 'pending';
 
 CREATE TABLE IF NOT EXISTS webhook_events (
     event_id VARCHAR(255) PRIMARY KEY,

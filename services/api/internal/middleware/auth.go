@@ -15,6 +15,26 @@ const userContextKey contextKey = "kizuna.auth.user_id"
 // CSRFProtection enforces W3C Fetch Metadata, Origin verification, and custom client headers
 // on mutating HTTP methods (POST, PUT, DELETE, PATCH).
 func CSRFProtection(allowedOrigin string) func(http.Handler) http.Handler {
+	var allowedList []string
+	for _, raw := range strings.Split(allowedOrigin, ",") {
+		if trimmed := strings.TrimRight(strings.TrimSpace(raw), "/"); trimmed != "" {
+			allowedList = append(allowedList, trimmed)
+		}
+	}
+
+	isOriginAllowed := func(origin string) bool {
+		if len(allowedList) == 0 {
+			return true
+		}
+		norm := strings.TrimRight(strings.TrimSpace(origin), "/")
+		for _, allowed := range allowedList {
+			if norm == allowed {
+				return true
+			}
+		}
+		return false
+	}
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// RFC 9110: GET, HEAD, OPTIONS are safe methods and do not mutate state
@@ -32,7 +52,7 @@ func CSRFProtection(allowedOrigin string) func(http.Handler) http.Handler {
 
 			// 2. Strict Origin check when Origin header is present
 			origin := r.Header.Get("Origin")
-			if origin != "" && allowedOrigin != "" && origin != allowedOrigin {
+			if origin != "" && !isOriginAllowed(origin) {
 				writeMiddlewareJSONError(w, r, http.StatusForbidden, "invalid_origin", "invalid request origin")
 				return
 			}
