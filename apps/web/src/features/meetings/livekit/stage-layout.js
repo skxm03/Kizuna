@@ -1,5 +1,43 @@
 export const DESKTOP_PAGE_SIZE = 12;
 export const MOBILE_PAGE_SIZE = 4;
+export const AVATAR_TONE_COUNT = 6;
+
+/**
+ * Extracts a 2-character monogram so participants sharing a first initial
+ * (e.g. "Saksham Saini" vs "Saksham Chan") stay visually distinct.
+ */
+export function getParticipantInitials(name, identity) {
+  const raw = String(name || identity || '').trim();
+  if (!raw) return 'P';
+
+  const parts = raw.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    const first = Array.from(parts[0])[0] || '';
+    const last = Array.from(parts[parts.length - 1])[0] || '';
+    return `${first}${last}`.toUpperCase();
+  }
+
+  return Array.from(parts[0]).slice(0, 2).join('').toUpperCase();
+}
+
+/**
+ * Deterministically maps a participant identity/name to one of the 6 themed
+ * mineral avatar token pairs (--av-0..5-{bg,fg}) defined in index.css.
+ */
+export function getParticipantTone(identity, name) {
+  const seed = String(identity || name || '');
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const index = (hash >>> 0) % AVATAR_TONE_COUNT;
+  return {
+    index,
+    bg: `var(--av-${index}-bg)`,
+    fg: `var(--av-${index}-fg)`,
+  };
+}
 
 /**
  * Classifies an authenticated participant identity into its Kizuna domain role (ADR 0004).
@@ -138,6 +176,17 @@ export function orderFilmstripTracks(tracks, spotlightIdentity) {
       if (spokeDiff !== 0) return spokeDiff;
       return Number(Boolean(pb.isCameraEnabled)) - Number(Boolean(pa.isCameraEnabled));
     });
+}
+
+/**
+ * Resolves which stage view to render from the unified layout mode ('grid' | 'sidebar' | 'focus').
+ * Grid always renders the tiled grid; Sidebar/Focus show Presentation when a share is active
+ * unless the viewer explicitly pinned a participant.
+ */
+export function resolveStageView({ layoutMode, hasActiveShare, isPersonPinned }) {
+  if (layoutMode === 'grid') return 'grid';
+  if (hasActiveShare && !isPersonPinned) return 'presentation';
+  return 'speaker';
 }
 
 /**

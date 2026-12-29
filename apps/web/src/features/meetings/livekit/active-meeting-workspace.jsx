@@ -6,7 +6,7 @@ import {
   useConnectionState,
   useRoomContext,
 } from '@livekit/components-react';
-import { ConnectionState, RoomEvent } from 'livekit-client';
+import { ConnectionState, RoomEvent, ScreenSharePresets } from 'livekit-client';
 import {
   Copy,
   MicOff,
@@ -565,8 +565,8 @@ export function ActiveMeetingWorkspace({
   onMinutesChange,
 }) {
   const isHost = participantRole === 'host';
-  const [layoutMode, setLayoutMode] = useState('grid'); // 'grid' | 'speaker'
-  const [isPresenting, setIsPresenting] = useState(false);
+  const [layoutMode, setLayoutMode] = useState('grid'); // 'grid' | 'sidebar' | 'focus'
+  const [hasActiveShare, setHasActiveShare] = useState(false);
   const [activeDrawerTab, setActiveDrawerTab] = useState(null); // null | 'people' | 'chat' | 'minutes'
   const [pinnedIdentity, setPinnedIdentity] = useState(null);
   const [showEndDialog, setShowEndDialog] = useState(false);
@@ -953,8 +953,18 @@ export function ActiveMeetingWorkspace({
   // Keep roomOptions immutable for the mounted LiveKitRoom so switching mic/cam/speaker
   // mid-meeting never forces useLiveKitRoom to tear down and recreate the Room mid-recovery.
   const [roomOptions] = useState(() => ({
-    adaptiveStream: true,
+    adaptiveStream: { pixelDensity: 'screen' },
     dynacast: true,
+    publishDefaults: {
+      videoCodec: 'vp9',
+      backupCodec: { codec: 'h264' },
+      simulcast: true,
+      screenShareEncoding: {
+        maxBitrate: 3_500_000,
+        maxFramerate: 30,
+      },
+      screenShareSimulcastLayers: [ScreenSharePresets.h720fps5],
+    },
     audioCaptureDefaults: audioDeviceId ? { deviceId: audioDeviceId } : undefined,
     videoCaptureDefaults: videoDeviceId ? { deviceId: videoDeviceId } : undefined,
     audioOutput: audioOutputId ? { deviceId: audioOutputId } : undefined,
@@ -983,7 +993,7 @@ export function ActiveMeetingWorkspace({
       setPinnedIdentity(null);
     } else {
       setPinnedIdentity(identity);
-      setLayoutMode('speaker');
+      setLayoutMode((m) => (m === 'grid' ? 'sidebar' : m));
     }
   }, [pinnedIdentity]);
 
@@ -1314,12 +1324,13 @@ export function ActiveMeetingWorkspace({
 
         <VideoStage
           layoutMode={layoutMode}
+          onLayoutModeChange={setLayoutMode}
           hostId={meeting?.host_id}
           pinnedIdentity={pinnedIdentity}
           onTogglePin={handleTogglePin}
           onClearPin={handleClearPin}
           onOpenPeople={() => setActiveDrawerTab('people')}
-          onPresentingChange={setIsPresenting}
+          onHasActiveShareChange={setHasActiveShare}
         />
 
         <SideDrawer
@@ -1359,13 +1370,11 @@ export function ActiveMeetingWorkspace({
         startedAt={meeting?.started_at}
         isHost={isHost}
         canShareScreen={allowScreenShare}
-        isPresenting={isPresenting}
+        hasActiveShare={hasActiveShare}
         unreadChatCount={chat.unreadCount}
         pendingJoinCount={isHost ? pendingJoinRequests.length : 0}
         layoutMode={layoutMode}
-        onToggleLayout={() =>
-          setLayoutMode((m) => (m === 'grid' ? 'speaker' : 'grid'))
-        }
+        onLayoutModeChange={setLayoutMode}
         activeDrawerTab={activeDrawerTab}
         onToggleDrawerTab={handleToggleDrawerTab}
         onCopyLink={handleCopyLink}

@@ -9,7 +9,11 @@ import { Track } from 'livekit-client';
 import { ChevronLeft, ChevronRight, MonitorUp, PinOff } from 'lucide-react';
 import { EnsoLoader } from '@/components/ui/enso-loader';
 import { ParticipantTile } from './participant-tile';
-import { ScreenShareStage } from './screen-share-stage';
+import {
+  CameraRail,
+  ScreenShareGridTile,
+  ScreenShareStage,
+} from './screen-share-stage';
 import {
   DESKTOP_PAGE_SIZE,
   MOBILE_PAGE_SIZE,
@@ -19,6 +23,7 @@ import {
   paginateTracks,
   resolveActiveScreenShare,
   resolveSpotlightIdentity,
+  resolveStageView,
   selectSpeakerCandidate,
 } from './stage-layout';
 
@@ -134,12 +139,13 @@ function useSpotlightParticipant(participants, pinnedIdentity, onClearPin) {
 
 export function VideoStage({
   layoutMode,
+  onLayoutModeChange,
   hostId,
   pinnedIdentity,
   onTogglePin,
   onClearPin,
   onOpenPeople,
-  onPresentingChange,
+  onHasActiveShareChange,
 }) {
   const isMobile = useIsMobile();
   const pageSize = isMobile ? MOBILE_PAGE_SIZE : DESKTOP_PAGE_SIZE;
@@ -158,11 +164,19 @@ export function VideoStage({
 
   const [selectedShareKey, setSelectedShareKey] = useState(null);
   const [newestShareKey, setNewestShareKey] = useState(null);
-  const [overrideView, setOverrideView] = useState(null); // null | 'grid' | 'speaker'
   const seenShareKeysRef = useRef(new Set());
-  const prevPinnedRef = useRef(pinnedIdentity);
+  const preShareLayoutRef = useRef(null);
+  const layoutModeRef = useRef(layoutMode);
+  const onLayoutModeChangeRef = useRef(onLayoutModeChange);
+  const onClearPinRef = useRef(onClearPin);
 
-  // Auto-enter Presentation layout on newly started screen share; auto-restore when all shares stop
+  useEffect(() => {
+    layoutModeRef.current = layoutMode;
+    onLayoutModeChangeRef.current = onLayoutModeChange;
+    onClearPinRef.current = onClearPin;
+  }, [layoutMode, onLayoutModeChange, onClearPin]);
+
+  // Auto-enter Sidebar presentation on a newly started share; auto-restore prior layout when all shares stop
   useEffect(() => {
     const currentKeys = screenShares.map(getScreenShareKey);
 
@@ -170,10 +184,15 @@ export function VideoStage({
       seenShareKeysRef.current = new Set();
       setSelectedShareKey(null);
       setNewestShareKey(null);
-      setOverrideView(null);
+      if (preShareLayoutRef.current !== null) {
+        const previousLayout = preShareLayoutRef.current;
+        preShareLayoutRef.current = null;
+        onLayoutModeChangeRef.current?.(previousLayout);
+      }
       return;
     }
 
+    const hadShare = seenShareKeysRef.current.size > 0;
     const newlyAdded = currentKeys.filter((k) => !seenShareKeysRef.current.has(k));
     seenShareKeysRef.current = new Set(currentKeys);
 
@@ -181,17 +200,15 @@ export function VideoStage({
       const latest = newlyAdded[newlyAdded.length - 1];
       setNewestShareKey(latest);
       setSelectedShareKey(null);
-      setOverrideView(null);
+      if (!hadShare) {
+        preShareLayoutRef.current = layoutModeRef.current;
+      }
+      onClearPinRef.current?.();
+      if (!hadShare || layoutModeRef.current === 'grid') {
+        onLayoutModeChangeRef.current?.('sidebar');
+      }
     }
   }, [screenShares]);
-
-  // If participant pins someone while browsing Grid during a presentation, switch override to Speaker
-  useEffect(() => {
-    if (pinnedIdentity && pinnedIdentity !== prevPinnedRef.current && overrideView === 'grid') {
-      setOverrideView('speaker');
-    }
-    prevPinnedRef.current = pinnedIdentity;
-  }, [pinnedIdentity, overrideView]);
 
   const activeShare = useMemo(
     () =>
@@ -203,11 +220,11 @@ export function VideoStage({
     [screenShares, selectedShareKey, newestShareKey]
   );
 
-  const isPresenting = Boolean(activeShare && !overrideView);
+  const hasActiveShare = Boolean(activeShare);
 
   useEffect(() => {
-    onPresentingChange?.(isPresenting);
-  }, [isPresenting, onPresentingChange]);
+    onHasActiveShareChange?.(hasActiveShare);
+  }, [hasActiveShare, onHasActiveShareChange]);
 
   // Stabilizes slots across pages so active speakers float onto Page 1 without thrashing
   const stableTracks = useVisualStableUpdate(rawTracks, pageSize);
@@ -217,7 +234,12 @@ export function VideoStage({
     onClearPin
   );
 
-  const totalPages = Math.max(1, Math.ceil(stableTracks.length / pageSize));
+  const gridTracks = useMemo(
+    () => [...screenShares, ...stableTracks],
+    [screenShares, stableTracks]
+  );
+
+  const totalPages = Math.max(1, Math.ceil(gridTracks.length / pageSize));
   useEffect(() => {
     if (page > totalPages) {
       setPage(totalPages);
@@ -232,47 +254,33 @@ export function VideoStage({
     );
   }
 
-  // PRESENTATION VIEW (when any screen share is active and participant has not switched to Grid)
-  if (isPresenting) {
+  const stageView = resolveStageView({
+    layoutMode,
+    hasActiveShare,
+    isPersonPinned: Boolean(pinnedIdentity),
+  });
+
+  // PRESENTATION VIEW (Sidebar or Spotlight while a screen share is active)
+  if (stageView === 'presentation') {
     const orderedCameras = orderFilmstripTracks(rawTracks, null);
     return (
       <ScreenShareStage
         screenShares={screenShares}
         activeShare={activeShare}
         onSelectShare={setSelectedShareKey}
-        onSwitchToGrid={() => setOverrideView('grid')}
         cameraTracks={orderedCameras}
         hostId={hostId}
+        pinnedIdentity={pinnedIdentity}
+        onTogglePin={onTogglePin}
         onOpenPeople={onOpenPeople}
         maxFilmstrip={Math.max(1, pageSize - 1)}
+        hideFilmstrip={layoutMode === 'focus'}
       />
     );
   }
 
-  const returnToPresentationBanner = activeShare && overrideView && (
-    <div className="flex shrink-0 items-center justify-between gap-3 border border-[var(--rule-strong)] bg-[var(--bg)] px-3 py-2 text-xs">
-      <span className="flex min-w-0 items-center gap-2 text-[var(--ink)]">
-        <MonitorUp className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
-        <span className="truncate">
-          {activeShare.participant.isLocal
-            ? 'You are presenting your screen'
-            : `${activeShare.participant.name || activeShare.participant.identity} is presenting`}
-        </span>
-      </span>
-      <button
-        type="button"
-        onClick={() => setOverrideView(null)}
-        className="shrink-0 cursor-pointer bg-[var(--red)] px-3 py-1 text-xs font-semibold text-white hover:bg-[var(--red-hover)]"
-      >
-        Return to presentation
-      </button>
-    </div>
-  );
-
-  const effectiveLayout = overrideView || layoutMode;
-
-  // SPEAKER (SPOTLIGHT) VIEW
-  if (effectiveLayout === 'speaker') {
+  // SPEAKER / SPOTLIGHT VIEW (shares the exact same adaptive right-hand rail as Presentation)
+  if (stageView === 'speaker') {
     const spotlightTrack =
       rawTracks.find((t) => t.participant.identity === spotlight.identity) ||
       rawTracks[0];
@@ -286,90 +294,97 @@ export function VideoStage({
     const overflowCount = filmstripTracks.length - visibleFilmstrip.length;
 
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 md:p-4">
-        {returnToPresentationBanner}
-        <div className="relative min-h-0 flex-1">
-          {spotlight.isPinned && (
-            <button
-              type="button"
-              onClick={() => onTogglePin(spotlight.identity)}
-              className="absolute top-3 left-3 z-20 inline-flex cursor-pointer items-center gap-1.5 border border-[var(--rule-strong)] bg-[var(--bg)]/90 px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)] hover:border-[var(--red)]"
-            >
-              <PinOff className="h-3 w-3 text-[var(--red)]" />
-              <span>Unpin</span>
-            </button>
-          )}
-          <ParticipantTile
-            trackRef={spotlightTrack}
-            hostId={hostId}
-            isPinned={spotlight.isPinned}
-            onTogglePin={onTogglePin}
-          />
-        </div>
-
-        {visibleFilmstrip.length > 0 && (
-          <div className="flex h-24 shrink-0 snap-x snap-mandatory gap-2.5 overflow-x-auto pb-0.5 md:h-32">
-            {visibleFilmstrip.map((trackRef) => (
-              <div
-                key={`${trackRef.participant.identity}-${trackRef.source}`}
-                className="aspect-video h-full shrink-0 snap-start"
-              >
-                <ParticipantTile
-                  trackRef={trackRef}
-                  hostId={hostId}
-                  isPinned={pinnedIdentity === trackRef.participant.identity}
-                  onTogglePin={onTogglePin}
-                  compact
-                />
+      <div className="@container flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-1.5 md:p-2 @[1080px]:flex-row">
+          <div className="relative min-h-0 min-w-0 flex-1">
+            {(spotlight.isPinned || activeShare) && (
+              <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5">
+                {spotlight.isPinned && (
+                  <button
+                    type="button"
+                    onClick={() => onTogglePin(spotlight.identity)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 border border-[var(--rule-strong)] bg-[var(--bg)]/90 px-2.5 py-1 text-xs font-semibold text-[var(--ink)] hover:border-[var(--red)]"
+                  >
+                    <PinOff className="h-3 w-3 text-[var(--red)]" />
+                    <span>Unpin</span>
+                  </button>
+                )}
+                {activeShare && (
+                  <button
+                    type="button"
+                    onClick={() => onClearPin?.()}
+                    className="inline-flex cursor-pointer items-center gap-1.5 bg-[var(--red)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--red-hover)]"
+                  >
+                    <MonitorUp className="h-3 w-3" />
+                    <span>View presentation</span>
+                  </button>
+                )}
               </div>
-            ))}
-            {overflowCount > 0 && (
-              <button
-                type="button"
-                onClick={onOpenPeople}
-                className="flex aspect-video h-full shrink-0 cursor-pointer flex-col items-center justify-center gap-1 border border-[var(--rule-strong)] bg-[var(--s1)] text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
-                title="View all participants"
-              >
-                <span className="text-sm font-semibold tabular-nums">
-                  +{overflowCount}
-                </span>
-                <span className="text-xs text-[var(--ink2)]">More</span>
-              </button>
             )}
+            <ParticipantTile
+              trackRef={spotlightTrack}
+              hostId={hostId}
+              isPinned={spotlight.isPinned}
+              onTogglePin={onTogglePin}
+            />
           </div>
-        )}
+
+          {layoutMode !== 'focus' && (
+            <CameraRail
+              tracks={visibleFilmstrip}
+              overflowCount={overflowCount}
+              hostId={hostId}
+              pinnedIdentity={pinnedIdentity}
+              onTogglePin={onTogglePin}
+              onOpenPeople={onOpenPeople}
+            />
+          )}
+        </div>
       </div>
     );
   }
 
-  // GRID VIEW (Viewport-fitting paginated grid: max 12 desktop, max 4 mobile)
-  const { items, currentPage } = paginateTracks(stableTracks, page, pageSize);
+  // GRID VIEW (Viewport-fitting paginated grid: max 12 desktop, max 4 mobile; includes active shares)
+  const { items, currentPage } = paginateTracks(gridTracks, page, pageSize);
   const { cols, rows } = getGridDimensions(items.length, isMobile);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 md:p-4">
-      {returnToPresentationBanner}
+    <div className="flex min-h-0 flex-1 flex-col gap-2 p-1.5 md:p-2">
       <div
-        className="grid min-h-0 flex-1 gap-3"
+        className="grid min-h-0 flex-1 gap-2"
         style={{
           gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
           gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
         }}
       >
-        {items.map((trackRef) => (
-          <div
-            key={`${trackRef.participant.identity}-${trackRef.source}`}
-            className="min-h-0 min-w-0"
-          >
-            <ParticipantTile
-              trackRef={trackRef}
-              hostId={hostId}
-              isPinned={pinnedIdentity === trackRef.participant.identity}
-              onTogglePin={onTogglePin}
-              compact={items.length >= 9}
-            />
-          </div>
-        ))}
+        {items.map((trackRef) => {
+          const isShare = trackRef.source === Track.Source.ScreenShare;
+          const key = isShare
+            ? getScreenShareKey(trackRef)
+            : `${trackRef.participant.identity}-${trackRef.source}`;
+          return (
+            <div key={key} className="min-h-0 min-w-0">
+              {isShare ? (
+                <ScreenShareGridTile
+                  trackRef={trackRef}
+                  onFocus={() => {
+                    setSelectedShareKey(key);
+                    onClearPin?.();
+                    onLayoutModeChange?.('sidebar');
+                  }}
+                />
+              ) : (
+                <ParticipantTile
+                  trackRef={trackRef}
+                  hostId={hostId}
+                  isPinned={pinnedIdentity === trackRef.participant.identity}
+                  onTogglePin={onTogglePin}
+                  compact={items.length >= 9}
+                />
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {totalPages > 1 && (

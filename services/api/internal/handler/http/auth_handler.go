@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -146,6 +147,7 @@ func (h *AuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	kaelUser, err := h.kaelClient.ExchangeAndVerify(ctx, code, verifierCookie.Value, nonceCookie.Value)
 	if err != nil {
+		slog.Error("kael callback exchange failed", "error", err)
 		switch {
 		case errors.Is(err, auth.ErrEmailNotVerified):
 			h.redirectLoginError(w, r, "unverified_email")
@@ -164,6 +166,7 @@ func (h *AuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// Provision or update user keyed on immutable Kael sub UUID.
 	user, err := h.userStore.UpsertUserByKaelSubject(ctx, kaelUser.Sub, kaelUser.Email, kaelUser.Name, kaelUser.Picture)
 	if err != nil {
+		slog.Error("kael callback user upsert failed", "error", err)
 		h.redirectLoginError(w, r, "auth_failed")
 		return
 	}
@@ -173,6 +176,7 @@ func (h *AuthHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	tokens, err := h.sessionMgr.CreateSession(ctx, user.ID, ua, ip)
 	if err != nil {
+		slog.Error("kael callback session creation failed", "error", err)
 		h.redirectLoginError(w, r, "auth_failed")
 		return
 	}

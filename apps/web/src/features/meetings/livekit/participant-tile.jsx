@@ -8,7 +8,10 @@ import {
 } from '@livekit/components-react';
 import { ConnectionQuality, Track } from 'livekit-client';
 import { MicOff, Pin, PinOff, WifiLow, WifiOff } from 'lucide-react';
-import { resolveParticipantRole } from './stage-layout';
+import {
+  getParticipantTone,
+  resolveParticipantRole,
+} from './stage-layout';
 
 const LOCAL_RMS_THRESHOLD = 0.02;
 const LOCAL_HOLD_MS = 250;
@@ -103,13 +106,24 @@ export function ParticipantTile({
   const hasVideo = isTrackReference(trackRef) && !trackRef.publication.isMuted;
   const role = resolveParticipantRole(participant.identity, hostId);
   const displayName = participant.name || participant.identity || 'Participant';
-  const initial = displayName.trim().charAt(0).toUpperCase() || 'P';
+  const tone = getParticipantTone(participant.identity, participant.name);
 
   const isPoorSignal =
     quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost;
 
+  const cameraOffSurface = !hasVideo
+    ? {
+        backgroundColor: isSpeaking
+          ? `color-mix(in srgb, ${tone.bg} 55%, var(--s2))`
+          : `color-mix(in srgb, ${tone.bg} 40%, var(--s1))`,
+      }
+    : undefined;
+
   return (
-    <div className="group relative h-full w-full overflow-hidden bg-[var(--s1)]">
+    <div
+      style={cameraOffSurface}
+      className="group relative h-full w-full overflow-hidden bg-[var(--s1)] transition-colors duration-150"
+    >
       {hasVideo ? (
         <VideoTrack
           trackRef={trackRef}
@@ -118,14 +132,62 @@ export function ParticipantTile({
           }`}
         />
       ) : (
-        <div className="flex h-full w-full items-center justify-center text-[var(--ink2)]">
-          <div
-            className={`flex items-center justify-center rounded-full border border-[var(--rule)] bg-[var(--s2)]/70 font-display font-medium text-[var(--ink)] ${
-              compact ? 'h-11 w-11 text-lg' : 'h-20 w-20 text-3xl'
-            }`}
-          >
-            {initial}
-          </div>
+        <div
+          className={`flex h-full w-full flex-col items-center justify-center text-center ${
+            compact ? 'px-3 py-2' : 'px-6 py-4'
+          }`}
+        >
+          {compact ? (
+            <>
+              <p className="line-clamp-2 max-w-full font-ui text-xs font-semibold leading-snug text-[var(--ink)]">
+                {displayName}
+                {participant.isLocal ? ' (You)' : ''}
+              </p>
+              {(role === 'host' || isMicMuted) && (
+                <div className="mt-1.5 flex items-center justify-center gap-1.5">
+                  {role === 'host' && (
+                    <span className="text-[11px] font-medium text-[var(--red-text)]">
+                      Host
+                    </span>
+                  )}
+                  {isMicMuted && (
+                    <span className="inline-flex items-center gap-1 bg-[var(--bg)]/60 px-2 py-0.5 text-[11px] text-[var(--ink2)]">
+                      <MicOff
+                        className="h-2.5 w-2.5 text-[var(--red)]"
+                        aria-hidden="true"
+                      />
+                      <span>Muted</span>
+                    </span>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="line-clamp-2 max-w-full font-display text-xl font-medium tracking-tight text-[var(--ink)] md:text-2xl">
+                {displayName}
+              </p>
+              {(participant.isLocal || role === 'host') && (
+                <div className="mt-1 flex items-center justify-center gap-2 text-xs text-[var(--ink2)]">
+                  {participant.isLocal && <span>You</span>}
+                  {role === 'host' && (
+                    <span className="font-medium text-[var(--red-text)]">
+                      Host
+                    </span>
+                  )}
+                </div>
+              )}
+              {isMicMuted && (
+                <span className="mt-2.5 inline-flex items-center gap-1.5 bg-[var(--bg)]/60 px-2.5 py-0.5 text-xs text-[var(--ink2)]">
+                  <MicOff
+                    className="h-3 w-3 text-[var(--red)]"
+                    aria-hidden="true"
+                  />
+                  <span>Muted</span>
+                </span>
+              )}
+            </>
+          )}
         </div>
       )}
 
@@ -182,24 +244,26 @@ export function ParticipantTile({
         )}
       </div>
 
-      {/* Bottom-left identity & mute status */}
-      <div className="absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 bg-[var(--bg)]/75 px-2.5 py-1 font-ui text-xs font-medium text-[var(--ink)]">
-        <span className="truncate">
-          {displayName}
-          {participant.isLocal ? ' (You)' : ''}
-        </span>
+      {/* Bottom-left identity & mute status (only over live video; camera-off tiles use centered nameplate) */}
+      {hasVideo && (
+        <div className="absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 bg-[var(--bg)]/75 px-2.5 py-1 font-ui text-xs font-medium text-[var(--ink)]">
+          <span className="truncate">
+            {displayName}
+            {participant.isLocal ? ' (You)' : ''}
+          </span>
 
-        {role === 'host' && (
-          <span className="shrink-0 text-[var(--red-text)]">Host</span>
-        )}
+          {role === 'host' && (
+            <span className="shrink-0 text-[var(--red-text)]">Host</span>
+          )}
 
-        {isMicMuted && (
-          <MicOff
-            className="h-3 w-3 shrink-0 text-[var(--red)]"
-            aria-label="Microphone muted"
-          />
-        )}
-      </div>
+          {isMicMuted && (
+            <MicOff
+              className="h-3 w-3 shrink-0 text-[var(--red)]"
+              aria-label="Microphone muted"
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

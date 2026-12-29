@@ -4,7 +4,7 @@ import {
   useMediaDeviceSelect,
   useParticipants,
 } from '@livekit/components-react';
-import { supportsAudioOutputSelection } from 'livekit-client';
+import { ScreenSharePresets, supportsAudioOutputSelection } from 'livekit-client';
 import { AnimatedCheck } from '@/components/ui/enso-loader';
 import {
   Check,
@@ -19,8 +19,9 @@ import {
   MonitorOff,
   MonitorUp,
   MoreHorizontal,
+  PanelRight,
   PhoneOff,
-  RectangleHorizontal,
+  Square,
   Users,
   Video,
   VideoOff,
@@ -35,6 +36,13 @@ const SCREEN_SHARE_CAPTURE_OPTIONS = {
   selfBrowserSurface: 'exclude',
   surfaceSwitching: 'include',
   contentHint: 'detail',
+  resolution: ScreenSharePresets.h1080fps30.resolution,
+};
+
+// L1T3 opts screen shares into VP9 RID simulcast (3 temporal layers + h720fps5 low-bandwidth layer)
+// while preserving contentHint: 'detail' and keeping cameras on default L3T3_KEY SVC.
+const SCREEN_SHARE_PUBLISH_OPTIONS = {
+  scalabilityMode: 'L1T3',
 };
 
 function DevicePopover({ title, devices, activeDeviceId, onSelect, onClose }) {
@@ -115,11 +123,11 @@ export function MeetingControls({
   startedAt,
   isHost,
   canShareScreen = true,
-  isPresenting = false,
+  hasActiveShare = false,
   unreadChatCount = 0,
   pendingJoinCount = 0,
-  layoutMode,
-  onToggleLayout,
+  layoutMode = 'grid',
+  onLayoutModeChange,
   activeDrawerTab,
   onToggleDrawerTab,
   onCopyLink,
@@ -141,7 +149,7 @@ export function MeetingControls({
   const camSelect = useMediaDeviceSelect({ kind: 'videoinput' });
   const speakerSelect = useMediaDeviceSelect({ kind: 'audiooutput' });
 
-  const [openMenu, setOpenMenu] = useState(null); // 'mic' | 'cam' | 'speaker' | null
+  const [openMenu, setOpenMenu] = useState(null); // 'mic' | 'cam' | 'speaker' | 'layout' | null
   const [showMoreSheet, setShowMoreSheet] = useState(false);
   const [deviceError, setDeviceError] = useState('');
   const [pendingToggle, setPendingToggle] = useState(null); // 'mic' | 'cam' | 'screen' | null
@@ -227,7 +235,8 @@ export function MeetingControls({
     try {
       await localParticipant.setScreenShareEnabled(
         next,
-        next ? SCREEN_SHARE_CAPTURE_OPTIONS : undefined
+        next ? SCREEN_SHARE_CAPTURE_OPTIONS : undefined,
+        next ? SCREEN_SHARE_PUBLISH_OPTIONS : undefined
       );
     } catch (err) {
       const msg = classifyScreenShareError(err);
@@ -559,31 +568,103 @@ export function MeetingControls({
               </div>
             )}
 
-            {/* Layout mode toggle (hidden while Presentation stage is active) */}
-            {!isPresenting && (
+            {/* Unified Layout switcher (always in the dock, including during screen share) */}
+            <div className="relative flex items-center">
               <button
                 type="button"
-                onClick={onToggleLayout}
-                className="flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--s1)] px-3 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
-                title={
-                  layoutMode === 'grid'
-                    ? 'Switch to active-speaker layout'
-                    : 'Switch to participant grid'
+                onClick={() =>
+                  setOpenMenu((m) => (m === 'layout' ? null : 'layout'))
                 }
+                className="flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--s1)] px-3 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
+                title="Change stage layout"
+                aria-label="Change stage layout"
+                aria-expanded={openMenu === 'layout'}
               >
                 {layoutMode === 'grid' ? (
-                  <>
-                    <RectangleHorizontal className="h-4 w-4 text-[var(--ink2)]" />
-                    <span>Speaker</span>
-                  </>
+                  <LayoutGrid className="h-4 w-4 text-[var(--ink2)]" />
+                ) : layoutMode === 'focus' ? (
+                  <Square className="h-4 w-4 text-[var(--ink2)]" />
                 ) : (
-                  <>
-                    <LayoutGrid className="h-4 w-4 text-[var(--ink2)]" />
-                    <span>Grid</span>
-                  </>
+                  <PanelRight className="h-4 w-4 text-[var(--ink2)]" />
                 )}
+                <span>
+                  {layoutMode === 'grid'
+                    ? 'Grid'
+                    : layoutMode === 'focus'
+                      ? 'Spotlight'
+                      : 'Sidebar'}
+                </span>
+                <ChevronUp className="h-3.5 w-3.5 text-[var(--ink2)]" />
               </button>
-            )}
+
+              {openMenu === 'layout' && (
+                <div
+                  role="menu"
+                  aria-label="Stage layout"
+                  className="kizuna-popover absolute bottom-full left-0 z-30 mb-2 w-56 border border-[var(--rule)] bg-[var(--bg)] shadow-lg"
+                >
+                  <div className="border-b border-[var(--rule)] px-3 py-2">
+                    <span className="text-xs font-medium text-[var(--ink2)]">
+                      Layout
+                    </span>
+                  </div>
+                  <div className="py-1">
+                    {[
+                      {
+                        id: 'sidebar',
+                        label: 'Sidebar',
+                        hint: hasActiveShare ? 'Screen + rail' : 'Speaker + rail',
+                        icon: PanelRight,
+                      },
+                      {
+                        id: 'focus',
+                        label: 'Spotlight',
+                        hint: hasActiveShare ? 'Screen only' : 'Speaker only',
+                        icon: Square,
+                      },
+                      {
+                        id: 'grid',
+                        label: 'Grid',
+                        hint: 'All tiles',
+                        icon: LayoutGrid,
+                      },
+                    ].map(({ id, label, hint, icon: Icon }) => {
+                      const isActive = layoutMode === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isActive}
+                          onClick={() => {
+                            onLayoutModeChange?.(id);
+                            setOpenMenu(null);
+                          }}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                            isActive
+                              ? 'bg-[var(--s1)] font-semibold text-[var(--ink)]'
+                              : 'text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Icon className="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              <span className="block">{label}</span>
+                              <span className="block text-[11px] font-normal text-[var(--ink2)]">
+                                {hint}
+                              </span>
+                            </span>
+                          </span>
+                          {isActive && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
 
             <span aria-hidden="true" className="mx-1 h-5 w-px bg-[var(--rule)]" />
 
@@ -724,27 +805,37 @@ export function MeetingControls({
                 </button>
               )}
 
-              {!isPresenting && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleLayout();
-                    setShowMoreSheet(false);
-                  }}
-                  className="flex h-12 w-full cursor-pointer items-center justify-between bg-[var(--s1)] px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--s2)]"
-                >
-                  <span className="flex items-center gap-3">
-                    {layoutMode === 'grid' ? (
-                      <RectangleHorizontal className="h-4 w-4 text-[var(--ink2)]" />
-                    ) : (
-                      <LayoutGrid className="h-4 w-4 text-[var(--ink2)]" />
-                    )}
-                    <span>
-                      {layoutMode === 'grid' ? 'Speaker view' : 'Grid view'}
-                    </span>
-                  </span>
-                </button>
-              )}
+              <div className="space-y-1.5">
+                <span className="block text-xs text-[var(--ink2)]">Layout</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'sidebar', label: 'Sidebar', icon: PanelRight },
+                    { id: 'focus', label: 'Spotlight', icon: Square },
+                    { id: 'grid', label: 'Grid', icon: LayoutGrid },
+                  ].map(({ id, label, icon: Icon }) => {
+                    const isActive = layoutMode === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => {
+                          onLayoutModeChange?.(id);
+                          setShowMoreSheet(false);
+                        }}
+                        className={`flex h-11 cursor-pointer items-center justify-center gap-1.5 text-xs font-medium transition-colors ${
+                          isActive
+                            ? 'bg-[var(--ink)] text-[var(--bg)]'
+                            : 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               {onCopyLink && (
                 <button

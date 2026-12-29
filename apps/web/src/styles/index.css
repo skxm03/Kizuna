@@ -52,6 +52,20 @@
   --warn: #8A5C0C;
   --err: #9E1030;
   --info: #2E5C7A;
+
+  /* Muted Japanese mineral tones for participant monograms (WCAG AAA contrast) */
+  --av-0-bg: #D3DCE6;
+  --av-0-fg: #1E334A;
+  --av-1-bg: #D3DFD3;
+  --av-1-fg: #213D27;
+  --av-2-bg: #E4D8C1;
+  --av-2-fg: #4C3814;
+  --av-3-bg: #DDD4E0;
+  --av-3-fg: #3F2948;
+  --av-4-bg: #CEE0DF;
+  --av-4-fg: #1B3E40;
+  --av-5-bg: #E3D2CD;
+  --av-5-fg: #522720;
 }
 
 [data-theme="dark"] {
@@ -72,6 +86,20 @@
   --warn: #D9A441;
   --err: #FF8FA0;
   --info: #7FAFD0;
+
+  /* Muted Japanese mineral tones for participant monograms (WCAG AAA contrast) */
+  --av-0-bg: #253244;
+  --av-0-fg: #C8DCF2;
+  --av-1-bg: #26382B;
+  --av-1-fg: #C5E0CB;
+  --av-2-bg: #3D311E;
+  --av-2-fg: #ECD8B4;
+  --av-3-bg: #352A3B;
+  --av-3-fg: #DFCFE6;
+  --av-4-bg: #203638;
+  --av-4-fg: #BFE0E2;
+  --av-5-bg: #3D2824;
+  --av-5-fg: #ECCBC4;
 }
 
 * {

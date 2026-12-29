@@ -2,11 +2,15 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resolveParticipantRole,
+  getParticipantInitials,
+  getParticipantTone,
+  AVATAR_TONE_COUNT,
   getGridDimensions,
   paginateTracks,
   resolveSpotlightIdentity,
   selectSpeakerCandidate,
   orderFilmstripTracks,
+  resolveStageView,
   getScreenShareKey,
   resolveActiveScreenShare,
   classifyScreenShareError,
@@ -18,6 +22,27 @@ describe('resolveParticipantRole', () => {
     assert.equal(resolveParticipantRole('usr-host-1', 'usr-host-1'), 'host');
     assert.equal(resolveParticipantRole('usr-attendee-2', 'usr-host-1'), 'attendee');
     assert.equal(resolveParticipantRole('', 'usr-host-1'), 'attendee');
+  });
+});
+
+describe('getParticipantInitials', () => {
+  it('builds distinct 2-letter monograms from multi-word and single-word names', () => {
+    assert.equal(getParticipantInitials('Saksham Saini', 'u1'), 'SS');
+    assert.equal(getParticipantInitials('Saksham Chan', 'u2'), 'SC');
+    assert.equal(getParticipantInitials('Alice', 'u3'), 'AL');
+    assert.equal(getParticipantInitials('', 'usr-9'), 'US');
+    assert.equal(getParticipantInitials('', ''), 'P');
+  });
+});
+
+describe('getParticipantTone', () => {
+  it('deterministically maps participants onto the mineral palette range', () => {
+    const a1 = getParticipantTone('usr-1', 'Saksham Saini');
+    const a2 = getParticipantTone('usr-1', 'Saksham Saini');
+    assert.deepEqual(a1, a2);
+    assert.ok(a1.index >= 0 && a1.index < AVATAR_TONE_COUNT);
+    assert.equal(a1.bg, `var(--av-${a1.index}-bg)`);
+    assert.equal(a1.fg, `var(--av-${a1.index}-fg)`);
   });
 });
 
@@ -159,6 +184,38 @@ describe('orderFilmstripTracks', () => {
     assert.deepEqual(
       ordered.map((t) => t.participant.identity),
       ['bob', 'alice', 'me']
+    );
+  });
+});
+
+describe('resolveStageView', () => {
+  it('respects grid mode even while a screen share is active', () => {
+    assert.equal(
+      resolveStageView({ layoutMode: 'grid', hasActiveShare: true, isPersonPinned: false }),
+      'grid'
+    );
+    assert.equal(
+      resolveStageView({ layoutMode: 'grid', hasActiveShare: false, isPersonPinned: false }),
+      'grid'
+    );
+  });
+
+  it('shows presentation in sidebar/focus when sharing unless a person is pinned', () => {
+    assert.equal(
+      resolveStageView({ layoutMode: 'sidebar', hasActiveShare: true, isPersonPinned: false }),
+      'presentation'
+    );
+    assert.equal(
+      resolveStageView({ layoutMode: 'focus', hasActiveShare: true, isPersonPinned: false }),
+      'presentation'
+    );
+    assert.equal(
+      resolveStageView({ layoutMode: 'sidebar', hasActiveShare: true, isPersonPinned: true }),
+      'speaker'
+    );
+    assert.equal(
+      resolveStageView({ layoutMode: 'sidebar', hasActiveShare: false, isPersonPinned: false }),
+      'speaker'
     );
   });
 });

@@ -22,7 +22,11 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatedCheck } from '@/components/ui/enso-loader';
-import { resolveParticipantRole } from './stage-layout';
+import {
+  getParticipantInitials,
+  getParticipantTone,
+  resolveParticipantRole,
+} from './stage-layout';
 import { MAX_CHAT_LENGTH, formatChatTime } from './chat-state';
 
 function ParticipantRow({
@@ -39,14 +43,22 @@ function ParticipantRow({
 
   const role = resolveParticipantRole(participant.identity, hostId);
   const displayName = participant.name || participant.identity || 'Participant';
-  const initial = displayName.trim().charAt(0).toUpperCase() || 'P';
+  const initials = getParticipantInitials(participant.name, participant.identity);
+  const tone = getParticipantTone(participant.identity, participant.name);
   const canModerate = isHost && !participant.isLocal && role !== 'host';
 
   return (
     <div className="group flex items-center justify-between gap-2 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--rule)] bg-[var(--s1)] font-display text-sm font-medium text-[var(--ink)]">
-          {initial}
+        <div
+          style={{
+            backgroundColor: tone.bg,
+            color: tone.fg,
+            borderColor: 'color-mix(in srgb, currentColor 22%, transparent)',
+          }}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border font-display text-xs font-medium tracking-tight"
+        >
+          {initials}
         </div>
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
