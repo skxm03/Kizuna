@@ -51,6 +51,16 @@ export function formatChatTime(sentAt) {
   return date.toTimeString().slice(0, 5);
 }
 
+// Static import.meta.env.VITE_API_URL access is required for Vite's build-time replacement;
+// optional chaining (import.meta?.env?.VITE_API_URL) bypasses replacement and breaks prod WS URLs.
+function getDefaultApiBaseUrl() {
+  try {
+    return import.meta.env.VITE_API_URL || '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Builds the room-scoped WebSocket endpoint URL from VITE_API_URL (if configured)
  * or the current window location.
@@ -58,7 +68,7 @@ export function formatChatTime(sentAt) {
 export function buildChatWebSocketURL(
   roomName,
   loc = typeof window !== 'undefined' ? window.location : null,
-  apiBaseUrl = import.meta?.env?.VITE_API_URL || ''
+  apiBaseUrl = getDefaultApiBaseUrl()
 ) {
   if (!roomName) return '';
   const path = `/ws/meetings/${encodeURIComponent(roomName)}`;
