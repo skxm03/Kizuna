@@ -6,7 +6,7 @@ export function AppLayout() {
     <div className="flex min-h-dvh flex-col bg-[var(--bg)] text-[var(--ink)] transition-colors">
       <Header />
       <main className="flex-1 px-[var(--m)] pt-6 pb-[max(2.5rem,env(safe-area-inset-bottom))] sm:py-10">
-        <div className="mx-auto max-w-6xl">
+        <div className="mx-auto max-w-7xl">
           <Outlet />
         </div>
       </main>

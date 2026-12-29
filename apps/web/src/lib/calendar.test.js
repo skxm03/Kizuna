@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   buildGoogleCalendarUrl,
   combineLocalDateTimeToIso,
+  formatMeetingDuration,
+  formatPastMeetingDate,
   getDefaultScheduleInputs,
 } from './calendar.js';
 
@@ -40,4 +42,40 @@ test('buildGoogleCalendarUrl constructs valid Google Calendar template URL', () 
   assert.equal(parsed.searchParams.get('text'), 'Design Sync');
   assert.equal(parsed.searchParams.get('dates'), '20270115T143000Z/20270115T151500Z');
   assert.equal(parsed.searchParams.get('location'), 'https://kizuna.app/meetings/abc-defg-hij');
+});
+
+test('formatPastMeetingDate produces relative labels for today/yesterday and short dates otherwise', () => {
+  const now = new Date(2026, 11, 30, 15, 0, 0);
+  const today = new Date(2026, 11, 30, 10, 30, 0).toISOString();
+  const yesterday = new Date(2026, 11, 29, 21, 15, 0).toISOString();
+  const priorYear = new Date(2025, 4, 12, 9, 0, 0).toISOString();
+
+  assert.match(formatPastMeetingDate(today, now), /^Today, /);
+  assert.match(formatPastMeetingDate(yesterday, now), /^Yesterday, /);
+  assert.match(formatPastMeetingDate(priorYear, now), /2025/);
+  assert.equal(formatPastMeetingDate('', now), '');
+});
+
+test('formatMeetingDuration formats elapsed duration cleanly and handles invalid ranges', () => {
+  assert.equal(
+    formatMeetingDuration('2026-12-29T10:00:00Z', '2026-12-29T10:00:20Z'),
+    '< 1 min'
+  );
+  assert.equal(
+    formatMeetingDuration('2026-12-29T10:00:00Z', '2026-12-29T10:42:00Z'),
+    '42 min'
+  );
+  assert.equal(
+    formatMeetingDuration('2026-12-29T10:00:00Z', '2026-12-29T12:00:00Z'),
+    '2h'
+  );
+  assert.equal(
+    formatMeetingDuration('2026-12-29T10:00:00Z', '2026-12-29T11:15:00Z'),
+    '1h 15m'
+  );
+  assert.equal(formatMeetingDuration(null, '2026-12-29T11:15:00Z'), null);
+  assert.equal(
+    formatMeetingDuration('2026-12-29T12:00:00Z', '2026-12-29T11:00:00Z'),
+    null
+  );
 });

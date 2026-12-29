@@ -379,12 +379,8 @@ export function MeetingControls({
         {/* DESKTOP (md+): Full dock */}
         <div className="hidden items-center justify-between gap-4 md:flex">
           {/* Left: Meeting timer */}
-          <div className="hidden min-w-[116px] items-center gap-2 text-xs tabular-nums text-[var(--ink2)] lg:flex">
-            <span className="text-[var(--ink)]">{elapsed}</span>
-            <span aria-hidden="true">&middot;</span>
-            <span>
-              {participants.length} {participants.length === 1 ? 'person' : 'people'}
-            </span>
+          <div className="hidden min-w-[64px] items-center text-xs tabular-nums text-[var(--ink)] lg:flex">
+            <span>{elapsed}</span>
           </div>
 
           {/* Center: Primary media, layout, and departure controls */}

@@ -35,11 +35,28 @@ const MEETING_SOUND_URLS = {
 const meetingSoundCache = {};
 const meetingSoundLastPlayed = {};
 
+function preloadMeetingSounds() {
+  if (typeof Audio === 'undefined') return;
+  Object.entries(MEETING_SOUND_URLS).forEach(([kind, url]) => {
+    if (meetingSoundCache[kind]) return;
+    try {
+      const audio = new Audio(url);
+      audio.preload = 'auto';
+      audio.volume = 0.55;
+      audio.load();
+      meetingSoundCache[kind] = audio;
+    } catch {
+      // ignore audio preload errors
+    }
+  });
+}
+
 function playMeetingSound(kind) {
   const url = MEETING_SOUND_URLS[kind];
   if (!url || typeof Audio === 'undefined') return;
   const now = Date.now();
-  if (now - (meetingSoundLastPlayed[kind] || 0) < 250) return;
+  const cooldownMs = kind === 'leave' ? 1200 : 250;
+  if (now - (meetingSoundLastPlayed[kind] || 0) < cooldownMs) return;
   meetingSoundLastPlayed[kind] = now;
 
   try {
@@ -624,6 +641,7 @@ export function ActiveMeetingWorkspace({
 
   useEffect(() => {
     unmountedRef.current = false;
+    preloadMeetingSounds();
     return () => {
       unmountedRef.current = true;
     };
@@ -706,12 +724,14 @@ export function ActiveMeetingWorkspace({
   const triggerRemovedOnce = useCallback(() => {
     if (terminalHandledRef.current) return;
     terminalHandledRef.current = true;
+    playMeetingSound('leave');
     onRemovedRef.current?.();
   }, []);
 
   const triggerEndedOnce = useCallback(() => {
     if (terminalHandledRef.current) return;
     terminalHandledRef.current = true;
+    playMeetingSound('leave');
     onRoomEndedRef.current?.();
   }, []);
 
@@ -858,7 +878,9 @@ export function ActiveMeetingWorkspace({
 
   const handleToggleScreenSharePolicy = useCallback(
     async (nextAllow) => {
+      const prevAllow = allowScreenShare;
       setHostActionError('');
+      setAllowScreenShare(nextAllow);
       setIsUpdatingScreenShare(true);
       try {
         const res = await apiClient.patch(
@@ -869,10 +891,9 @@ export function ActiveMeetingWorkspace({
         if (updated) {
           onMeetingUpdate?.(updated);
           setAllowScreenShare(Boolean(updated.allow_screen_share));
-        } else {
-          setAllowScreenShare(nextAllow);
         }
       } catch (err) {
+        setAllowScreenShare(prevAllow);
         showHostActionError(
           err.response?.data?.message ||
             'Could not update screen-sharing setting.'
@@ -881,12 +902,14 @@ export function ActiveMeetingWorkspace({
         setIsUpdatingScreenShare(false);
       }
     },
-    [roomId, onMeetingUpdate, showHostActionError]
+    [allowScreenShare, roomId, onMeetingUpdate, showHostActionError]
   );
 
   const handleToggleAccessMode = useCallback(
     async (nextMode) => {
+      const prevMode = accessMode;
       setHostActionError('');
+      setAccessMode(nextMode);
       setIsUpdatingAccessMode(true);
       try {
         const res = await apiClient.patch(
@@ -903,6 +926,7 @@ export function ActiveMeetingWorkspace({
           setPendingJoinRequests([]);
         }
       } catch (err) {
+        setAccessMode(prevMode);
         showHostActionError(
           err.response?.data?.message ||
             'Could not update meeting access setting.'
@@ -911,7 +935,7 @@ export function ActiveMeetingWorkspace({
         setIsUpdatingAccessMode(false);
       }
     },
-    [roomId, onMeetingUpdate, showHostActionError]
+    [accessMode, roomId, onMeetingUpdate, showHostActionError]
   );
 
   const handleDecideJoinRequest = useCallback(
@@ -1008,9 +1032,9 @@ export function ActiveMeetingWorkspace({
   const handleConfirmEnd = async () => {
     setEndError('');
     setIsEnding(true);
+    playMeetingSound('leave');
     try {
       await onEndMeetingForAll();
-      playMeetingSound('leave');
       setShowEndDialog(false);
     } catch (err) {
       setEndError(err?.message || 'Failed to end the meeting. Please try again.');

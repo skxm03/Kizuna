@@ -23,9 +23,12 @@ export function getParticipantInitials(name, identity) {
 /**
  * Deterministically maps a participant identity/name to one of the 6 themed
  * mineral avatar token pairs (--av-0..5-{bg,fg}) defined in index.css.
+ * Returns null while identity/name are still empty (pre-connect placeholder) so
+ * tiles stay neutral instead of flashing an arbitrary empty-string hash color.
  */
 export function getParticipantTone(identity, name) {
-  const seed = String(identity || name || '');
+  const seed = String(identity || name || '').trim();
+  if (!seed) return null;
   let hash = 2166136261;
   for (let i = 0; i < seed.length; i += 1) {
     hash ^= seed.charCodeAt(i);

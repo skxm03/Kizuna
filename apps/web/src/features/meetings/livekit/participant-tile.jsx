@@ -105,19 +105,23 @@ export function ParticipantTile({
 
   const hasVideo = isTrackReference(trackRef) && !trackRef.publication.isMuted;
   const role = resolveParticipantRole(participant.identity, hostId);
-  const displayName = participant.name || participant.identity || 'Participant';
+  const displayName =
+    participant.name ||
+    participant.identity ||
+    (participant.isLocal ? 'You' : 'Participant');
   const tone = getParticipantTone(participant.identity, participant.name);
 
   const isPoorSignal =
     quality === ConnectionQuality.Poor || quality === ConnectionQuality.Lost;
 
-  const cameraOffSurface = !hasVideo
-    ? {
-        backgroundColor: isSpeaking
-          ? `color-mix(in srgb, ${tone.bg} 55%, var(--s2))`
-          : `color-mix(in srgb, ${tone.bg} 40%, var(--s1))`,
-      }
-    : undefined;
+  const cameraOffSurface =
+    !hasVideo && tone
+      ? {
+          backgroundColor: isSpeaking
+            ? `color-mix(in srgb, ${tone.bg} 55%, var(--s2))`
+            : `color-mix(in srgb, ${tone.bg} 40%, var(--s1))`,
+        }
+      : undefined;
 
   return (
     <div

@@ -89,6 +89,59 @@ export function formatScheduledDateTime(isoString) {
 }
 
 /**
+ * Formats a past meeting timestamp for editorial ledger scanning
+ * ("Today, 11:20 PM" / "Yesterday, 11:20 PM" / "29 Dec, 11:20 PM" / "29 Dec 2025").
+ */
+export function formatPastMeetingDate(isoString, now = new Date()) {
+  if (!isoString) return '';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(now) - startOfDay(date)) / 86400000);
+  const timeStr = date.toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  if (dayDiff === 0) return `Today, ${timeStr}`;
+  if (dayDiff === 1) return `Yesterday, ${timeStr}`;
+
+  if (date.getFullYear() === now.getFullYear()) {
+    const dayMonth = date.toLocaleDateString(undefined, {
+      day: 'numeric',
+      month: 'short',
+    });
+    return `${dayMonth}, ${timeStr}`;
+  }
+
+  return date.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+/**
+ * Computes human-readable elapsed duration between startedAt and endedAt.
+ * Returns null if either timestamp is missing/invalid or endedAt precedes startedAt.
+ */
+export function formatMeetingDuration(startedAt, endedAt) {
+  if (!startedAt || !endedAt) return null;
+  const startMs = new Date(startedAt).getTime();
+  const endMs = new Date(endedAt).getTime();
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return null;
+
+  const totalMinutes = Math.round((endMs - startMs) / 60000);
+  if (totalMinutes < 1) return '< 1 min';
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+}
+
+/**
  * Builds a pre-populated Google Calendar "Add event" URL for a scheduled meeting.
  */
 export function buildGoogleCalendarUrl({

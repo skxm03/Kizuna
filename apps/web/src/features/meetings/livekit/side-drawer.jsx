@@ -51,12 +51,16 @@ function ParticipantRow({
     <div className="group flex items-center justify-between gap-2 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <div
-          style={{
-            backgroundColor: tone.bg,
-            color: tone.fg,
-            borderColor: 'color-mix(in srgb, currentColor 22%, transparent)',
-          }}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border font-display text-xs font-medium tracking-tight"
+          style={
+            tone
+              ? {
+                  backgroundColor: tone.bg,
+                  color: tone.fg,
+                  borderColor: 'color-mix(in srgb, currentColor 22%, transparent)',
+                }
+              : undefined
+          }
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--rule)] bg-[var(--s1)] font-display text-xs font-medium tracking-tight text-[var(--ink)]"
         >
           {initials}
         </div>
@@ -197,18 +201,9 @@ function PeoplePanel({
               aria-label="Allow attendees to share screen"
               disabled={isUpdatingScreenShare}
               onClick={() => onToggleScreenSharePolicy?.(!allowScreenShare)}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
-                allowScreenShare ? 'bg-[var(--ink)]' : 'bg-[var(--s2)]'
-              }`}
+              className="kizuna-switch"
             >
-              <span
-                aria-hidden="true"
-                className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
-                  allowScreenShare
-                    ? 'translate-x-[18px] bg-[var(--bg)]'
-                    : 'translate-x-[3px] bg-[var(--ink2)]'
-                }`}
-              />
+              <span aria-hidden="true" className="kizuna-switch-thumb" />
             </button>
           </div>
 
@@ -225,18 +220,9 @@ function PeoplePanel({
               onClick={() =>
                 onToggleAccessMode?.(accessMode === 'approval' ? 'open' : 'approval')
               }
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
-                accessMode === 'approval' ? 'bg-[var(--ink)]' : 'bg-[var(--s2)]'
-              }`}
+              className="kizuna-switch"
             >
-              <span
-                aria-hidden="true"
-                className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
-                  accessMode === 'approval'
-                    ? 'translate-x-[18px] bg-[var(--bg)]'
-                    : 'translate-x-[3px] bg-[var(--ink2)]'
-                }`}
-              />
+              <span aria-hidden="true" className="kizuna-switch-thumb" />
             </button>
           </div>
 

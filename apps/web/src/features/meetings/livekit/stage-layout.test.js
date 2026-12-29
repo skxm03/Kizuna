@@ -36,13 +36,15 @@ describe('getParticipantInitials', () => {
 });
 
 describe('getParticipantTone', () => {
-  it('deterministically maps participants onto the mineral palette range', () => {
+  it('deterministically maps participants onto the mineral palette range and returns null when empty', () => {
     const a1 = getParticipantTone('usr-1', 'Saksham Saini');
     const a2 = getParticipantTone('usr-1', 'Saksham Saini');
     assert.deepEqual(a1, a2);
     assert.ok(a1.index >= 0 && a1.index < AVATAR_TONE_COUNT);
     assert.equal(a1.bg, `var(--av-${a1.index}-bg)`);
     assert.equal(a1.fg, `var(--av-${a1.index}-fg)`);
+    assert.equal(getParticipantTone('', ''), null);
+    assert.equal(getParticipantTone(undefined, undefined), null);
   });
 });
 

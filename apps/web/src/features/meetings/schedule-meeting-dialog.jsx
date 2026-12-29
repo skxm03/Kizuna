@@ -232,18 +232,9 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
               aria-checked={requireApproval}
               aria-label="Require host approval to join"
               onClick={() => setRequireApproval((v) => !v)}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                requireApproval ? 'bg-[var(--ink)]' : 'bg-[var(--s2)]'
-              }`}
+              className="kizuna-switch"
             >
-              <span
-                aria-hidden="true"
-                className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
-                  requireApproval
-                    ? 'translate-x-[18px] bg-[var(--bg)]'
-                    : 'translate-x-[3px] bg-[var(--ink2)]'
-                }`}
-              />
+              <span aria-hidden="true" className="kizuna-switch-thumb" />
             </button>
           </div>
 
