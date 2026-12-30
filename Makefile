@@ -48,7 +48,7 @@ test: ## Run unit and integration tests across all Go services
 	cd services/realtime && go test -v -race ./...
 
 test-web: ## Run frontend Node unit tests
-	node --test apps/web/src/lib/api-error.test.js apps/web/src/lib/calendar.test.js apps/web/src/features/meetings/livekit/chat-state.test.js apps/web/src/features/meetings/livekit/stage-layout.test.js
+	node --test apps/web/src/lib/api-error.test.js apps/web/src/lib/calendar.test.js apps/web/src/lib/room-code.test.js apps/web/src/features/meetings/livekit/chat-state.test.js apps/web/src/features/meetings/livekit/stage-layout.test.js
 
 test-integration: ## Run real-infrastructure cross-service integration tests (requires docker compose up)
 	cd tests/reliability && go test -tags=integration -v -count=1 -timeout=120s ./integration/...

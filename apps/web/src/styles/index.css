@@ -551,6 +551,57 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   }
 }
 
+/* 7b. Makimono horizontal scroll toast (GPU-composited clip-path + transform) */
+@keyframes kizuna-scroll-unroll {
+  from {
+    opacity: 0.35;
+    clip-path: inset(-6px 0 -6px 100%);
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(-6px -2px -6px -4px);
+    transform: translateX(0);
+  }
+}
+
+@keyframes kizuna-scroll-fold {
+  from {
+    opacity: 1;
+    clip-path: inset(-6px -2px -6px -4px);
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0.15;
+    clip-path: inset(-6px 0 -6px 100%);
+    transform: translateX(14px);
+  }
+}
+
+@keyframes kizuna-scroll-progress-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.kizuna-scroll-toast {
+  will-change: transform, opacity, clip-path;
+  animation: kizuna-scroll-unroll 320ms var(--ease-out) both;
+}
+
+.kizuna-scroll-toast[data-state="closing"] {
+  animation: kizuna-scroll-fold 280ms var(--ease-out) both;
+}
+
+.kizuna-scroll-progress {
+  animation-name: kizuna-scroll-progress-drain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
 .kizuna-modal-backdrop {
   transition: opacity 180ms var(--ease-out);
 }
@@ -625,9 +676,11 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   }
 
   .kizuna-rise,
-  .kizuna-slide {
+  .kizuna-slide,
+  .kizuna-scroll-toast {
     animation: kizuna-fade-only 180ms ease both;
     animation-delay: 0ms;
+    clip-path: none;
   }
 
   .kizuna-live-dot {
@@ -654,6 +707,7 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   .kizuna-drawer,
   .kizuna-popover,
   .kizuna-toast,
+  .kizuna-scroll-toast,
   .kizuna-modal-panel,
   .kizuna-sheet,
   .kizuna-accordion,

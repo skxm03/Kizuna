@@ -9,10 +9,12 @@ import {
   formatPastMeetingDate,
   formatScheduledDateTime,
 } from '@/lib/calendar';
+import { formatRoomCodeInput } from '@/lib/room-code';
 import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
+import { ScrollToast } from '@/components/ui/scroll-toast';
 import { InviteDialog } from './invite-dialog';
 import { ScheduleMeetingDialog } from './schedule-meeting-dialog';
-import { ArrowRight, Calendar, ChevronLeft, ChevronRight, Copy, Mail, X } from 'lucide-react';
+import { ArrowRight, Calendar, ChevronLeft, ChevronRight, Copy, Mail } from 'lucide-react';
 
 // Non-uniform shrinking stagger (caps at item 5 so long lists never queue)
 const ROW_DELAYS = ['0ms', '40ms', '75ms', '100ms', '120ms'];
@@ -70,7 +72,7 @@ export function MeetingsPage() {
 
   const [createError, setCreateError] = useState('');
   const [joinError, setJoinError] = useState('');
-  const [scheduleNotice, setScheduleNotice] = useState(null);
+  const [toast, setToast] = useState(null);
   const [inviteMeeting, setInviteMeeting] = useState(null);
   const [showScheduleDialog, setShowScheduleDialog] = useState(false);
 
@@ -206,17 +208,20 @@ export function MeetingsPage() {
   const handleScheduled = ({ meeting, invitedCount, inviteError }) => {
     setTitle('');
     if (inviteError) {
-      setScheduleNotice({
+      setToast({
+        id: Date.now(),
         tone: 'warn',
         text: `Scheduled "${meeting.title}", but invites failed: ${inviteError}`,
       });
     } else if (invitedCount > 0) {
-      setScheduleNotice({
+      setToast({
+        id: Date.now(),
         tone: 'ok',
         text: `Scheduled "${meeting.title}" and queued ${invitedCount} calendar invitation${invitedCount === 1 ? '' : 's'}.`,
       });
     } else {
-      setScheduleNotice({
+      setToast({
+        id: Date.now(),
         tone: 'ok',
         text: `Scheduled "${meeting.title}". Use Invite anytime to email attendees.`,
       });
@@ -360,7 +365,7 @@ export function MeetingsPage() {
                   spellCheck={false}
                   value={joinCode}
                   onChange={(e) => {
-                    setJoinCode(e.target.value);
+                    setJoinCode(formatRoomCodeInput(e.target.value, joinCode));
                     if (joinError) setJoinError('');
                   }}
                   placeholder="abc-defg-hij"
@@ -461,29 +466,6 @@ export function MeetingsPage() {
               </span>
             )}
           </div>
-
-          {scheduleNotice && (
-            <div
-              role={scheduleNotice.tone === 'warn' ? 'alert' : 'status'}
-              className="kizuna-toast mt-5 flex items-start justify-between gap-3 border border-[var(--rule-strong)] bg-[var(--s1)] px-4 py-3 text-xs"
-            >
-              <span
-                className={
-                  scheduleNotice.tone === 'warn' ? 'text-[var(--red-text)]' : 'text-[var(--ink)]'
-                }
-              >
-                {scheduleNotice.text}
-              </span>
-              <button
-                type="button"
-                onClick={() => setScheduleNotice(null)}
-                aria-label="Dismiss notification"
-                className="shrink-0 cursor-pointer text-[var(--ink2)] transition-colors hover:text-[var(--ink)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
 
           {/* Active & Scheduled Panel */}
           {activeTab === 'active' && (
@@ -848,6 +830,8 @@ export function MeetingsPage() {
       {inviteMeeting && (
         <InviteDialog meeting={inviteMeeting} onClose={() => setInviteMeeting(null)} />
       )}
+
+      <ScrollToast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   );
 }
