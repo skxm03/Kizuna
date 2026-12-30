@@ -14,7 +14,7 @@ import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
 import { ScrollToast } from '@/components/ui/scroll-toast';
 import { InviteDialog } from './invite-dialog';
 import { ScheduleMeetingDialog } from './schedule-meeting-dialog';
-import { ArrowRight, Calendar, ChevronLeft, ChevronRight, Copy, Mail } from 'lucide-react';
+import { ArrowRight, Calendar, ChevronLeft, ChevronRight, Copy, Mail, MoreHorizontal, XCircle } from 'lucide-react';
 
 // Non-uniform shrinking stagger (caps at item 5 so long lists never queue)
 const ROW_DELAYS = ['0ms', '40ms', '75ms', '100ms', '120ms'];
@@ -75,9 +75,13 @@ export function MeetingsPage() {
   const [toast, setToast] = useState(null);
   const [inviteMeeting, setInviteMeeting] = useState(null);
   const [showScheduleDialog, setShowScheduleDialog] = useState(false);
+  const [openMenuId, setOpenMenuId] = useState(null);
+  const [confirmCancelId, setConfirmCancelId] = useState(null);
+  const [cancellingId, setCancellingId] = useState(null);
 
   const activeAbortRef = useRef(null);
   const pastAbortRef = useRef(null);
+  const menuContainerRef = useRef(null);
 
   const loadActiveMeetings = useCallback(async () => {
     activeAbortRef.current?.abort();
@@ -156,6 +160,28 @@ export function MeetingsPage() {
     loadPastMeetings(pastPage);
     return () => pastAbortRef.current?.abort();
   }, [loadPastMeetings, pastPage]);
+
+  useEffect(() => {
+    if (!openMenuId) return undefined;
+    const handlePointerDown = (e) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target)) {
+        setOpenMenuId(null);
+        setConfirmCancelId(null);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setOpenMenuId(null);
+        setConfirmCancelId(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuId]);
 
   const sortedActiveMeetings = useMemo(() => {
     return [...activeMeetings].sort((a, b) => {
@@ -256,6 +282,30 @@ export function MeetingsPage() {
       return;
     }
     setJoinError('Enter a valid room code (e.g. abc-defg-hij) or invite link.');
+  };
+
+  const handleCancelScheduledMeeting = async (meeting) => {
+    setCancellingId(meeting.id);
+    try {
+      await apiClient.post(`/api/v1/meetings/${encodeURIComponent(meeting.id)}/end`);
+      setOpenMenuId(null);
+      setConfirmCancelId(null);
+      setActiveMeetings((prev) => prev.filter((item) => item.id !== meeting.id));
+      loadPastMeetings(1);
+      setToast({
+        id: Date.now(),
+        tone: 'ok',
+        text: `Cancelled "${meeting.title}".`,
+      });
+    } catch (err) {
+      setToast({
+        id: Date.now(),
+        tone: 'err',
+        text: normalizeApiError(err, 'Could not cancel meeting.').message,
+      });
+    } finally {
+      setCancellingId(null);
+    }
   };
 
   const copyInviteLink = (roomSlug) => {
@@ -543,12 +593,24 @@ export function MeetingsPage() {
                         })
                       : '';
                     const isLive = m.status === 'active';
+                    const scheduledEndMs = m.scheduledFor
+                      ? new Date(m.scheduledFor).getTime() + (m.durationMinutes || 60) * 60_000
+                      : NaN;
+                    const isOverdue = !isLive && Number.isFinite(scheduledEndMs) && Date.now() > scheduledEndMs;
+                    const canInvite = m.isHost && m.status !== 'ended';
+                    const canCancel = m.isHost && m.status === 'scheduled';
+                    const hasMenuActions = canInvite || Boolean(calendarUrl) || canCancel;
+                    const isMenuOpen = openMenuId === m.id;
+                    const isConfirmingCancel = confirmCancelId === m.id;
+                    const isCancelling = cancellingId === m.id;
 
                     return (
                       <div
                         key={m.id}
                         data-live={isLive ? 'true' : undefined}
-                        className="kizuna-row kizuna-rise -mx-3 flex flex-col justify-between gap-4 px-3 py-5 sm:-mx-4 sm:flex-row sm:items-center sm:px-4 sm:py-6"
+                        className={`kizuna-row kizuna-rise -mx-3 flex flex-col justify-between gap-4 px-3 py-5 sm:-mx-4 sm:flex-row sm:items-center sm:px-4 sm:py-6 ${
+                          isMenuOpen ? 'relative z-20' : ''
+                        }`}
                         style={{
                           '--delay':
                             tabSlideDir === 0
@@ -564,6 +626,10 @@ export function MeetingsPage() {
                               <span className="inline-flex items-center gap-1.5 font-medium text-[var(--red-text)]">
                                 <span className="kizuna-live-dot h-1.5 w-1.5 rounded-full bg-[var(--red)]" />
                                 Live
+                              </span>
+                            ) : isOverdue ? (
+                              <span className="font-medium text-[var(--warn)]">
+                                Past scheduled time
                               </span>
                             ) : (
                               <span className="font-medium text-[var(--ink)]">
@@ -595,55 +661,127 @@ export function MeetingsPage() {
                           </div>
                         </div>
 
-                        <div className="flex w-full shrink-0 flex-wrap gap-2 sm:w-auto sm:items-center">
-                          {m.isHost && m.status !== 'ended' && (
-                            <button
-                              type="button"
-                              onClick={() => setInviteMeeting(m)}
-                              className="btn-hanko flex h-11 cursor-pointer items-center justify-center gap-1.5 border border-[var(--rule)] bg-transparent px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)] hover:bg-[var(--bg)] sm:h-9"
-                              title="Send email invitations"
-                            >
-                              <Mail className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                              <span>Invite</span>
-                            </button>
-                          )}
-                          {calendarUrl && (
-                            <a
-                              href={calendarUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn-hanko flex h-11 items-center justify-center gap-1.5 border border-[var(--rule)] bg-transparent px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)] hover:bg-[var(--bg)] sm:h-9"
-                              title="Add to Google Calendar"
-                            >
-                              <Calendar className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                              <span>Calendar</span>
-                            </a>
-                          )}
+                        <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
                           <button
                             type="button"
                             onClick={() => copyInviteLink(m.roomName)}
-                            className="btn-hanko flex h-11 cursor-pointer items-center justify-center gap-1.5 border border-[var(--rule)] bg-transparent px-3 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)] hover:bg-[var(--bg)] sm:h-9"
-                            title="Copy meeting link"
+                            aria-label={copiedId === m.roomName ? 'Copied meeting link' : 'Copy meeting link'}
+                            title={copiedId === m.roomName ? 'Copied!' : 'Copy meeting link'}
+                            className="btn-hanko flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center border border-[var(--rule)] bg-transparent text-[var(--ink2)] hover:border-[var(--rule-strong)] hover:bg-[var(--bg)] hover:text-[var(--ink)] sm:h-9 sm:w-9"
                           >
                             {copiedId === m.roomName ? (
-                              <>
-                                <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
-                                <span>Copied</span>
-                              </>
+                              <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
                             ) : (
-                              <>
-                                <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                                <span>Copy link</span>
-                              </>
+                              <Copy className="h-3.5 w-3.5" />
                             )}
                           </button>
+
+                          {hasMenuActions && (
+                            <div
+                              ref={isMenuOpen ? menuContainerRef : null}
+                              className="relative"
+                            >
+                              <button
+                                type="button"
+                                aria-label="More meeting actions"
+                                aria-haspopup="menu"
+                                aria-expanded={isMenuOpen}
+                                onClick={() => {
+                                  setConfirmCancelId(null);
+                                  setOpenMenuId((prev) => (prev === m.id ? null : m.id));
+                                }}
+                                className={`btn-hanko flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center border bg-transparent hover:border-[var(--rule-strong)] hover:bg-[var(--bg)] hover:text-[var(--ink)] sm:h-9 sm:w-9 ${
+                                  isMenuOpen
+                                    ? 'border-[var(--rule-strong)] bg-[var(--s1)] text-[var(--ink)]'
+                                    : 'border-[var(--rule)] text-[var(--ink2)]'
+                                }`}
+                                title="More actions"
+                              >
+                                <MoreHorizontal className="h-4 w-4" />
+                              </button>
+
+                              {isMenuOpen && (
+                                <div
+                                  role="menu"
+                                  className="kizuna-popover absolute top-full right-0 z-30 mt-1.5 min-w-[200px] origin-top-right border border-[var(--rule-strong)] bg-[var(--bg)] py-1 shadow-[0_12px_28px_-10px_rgba(26,23,21,0.3)] [html[data-theme=dark]_&]:bg-[var(--s1)] [html[data-theme=dark]_&]:shadow-[0_14px_32px_-8px_rgba(0,0,0,0.65)]"
+                                >
+                                  {canInvite && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setConfirmCancelId(null);
+                                        setInviteMeeting(m);
+                                      }}
+                                      className="flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left font-ui text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s1)] [html[data-theme=dark]_&]:hover:bg-[var(--s2)]"
+                                    >
+                                      <Mail className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                                      <span>Invite by email</span>
+                                    </button>
+                                  )}
+
+                                  {calendarUrl && (
+                                    <a
+                                      href={calendarUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setConfirmCancelId(null);
+                                      }}
+                                      className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left font-ui text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s1)] [html[data-theme=dark]_&]:hover:bg-[var(--s2)]"
+                                    >
+                                      <Calendar className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                                      <span>Add to Google Calendar</span>
+                                    </a>
+                                  )}
+
+                                  {canCancel && (
+                                    <>
+                                      {(canInvite || calendarUrl) && (
+                                        <div className="my-1 border-t border-[var(--rule)]" />
+                                      )}
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        disabled={isCancelling}
+                                        onClick={() => {
+                                          if (isConfirmingCancel) {
+                                            handleCancelScheduledMeeting(m);
+                                          } else {
+                                            setConfirmCancelId(m.id);
+                                          }
+                                        }}
+                                        className={`flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left font-ui text-xs font-medium transition-colors disabled:opacity-50 ${
+                                          isConfirmingCancel
+                                            ? 'bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
+                                            : 'text-[var(--red-text)] hover:bg-[var(--s1)] [html[data-theme=dark]_&]:hover:bg-[var(--s2)]'
+                                        }`}
+                                      >
+                                        <XCircle className="h-3.5 w-3.5 shrink-0" />
+                                        <span>
+                                          {isCancelling
+                                            ? 'Cancelling...'
+                                            : isConfirmingCancel
+                                              ? 'Confirm cancel?'
+                                              : 'Cancel meeting'}
+                                        </span>
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
 
                           <button
                             type="button"
                             onClick={() =>
                               navigate(`/meetings/${m.roomName}`, { viewTransition: true })
                             }
-                            className="btn-hanko flex h-11 cursor-pointer items-center justify-center gap-2 bg-[var(--red)] px-4 text-xs font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] sm:h-9"
+                            className="btn-hanko flex h-10 flex-1 cursor-pointer items-center justify-center gap-2 bg-[var(--red)] px-4 text-xs font-semibold text-white hover:bg-[var(--red-hover)] active:bg-[var(--red-active)] sm:h-9 sm:flex-none"
                           >
                             <span>{m.status === 'scheduled' ? 'Start' : 'Join'}</span>
                             <ArrowRight className="btn-hanko-arrow h-3.5 w-3.5" />
