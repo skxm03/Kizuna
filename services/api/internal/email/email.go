@@ -233,19 +233,26 @@ func (s *SMTPSender) buildInviteMessage(msg InviteEmail) (*mail.Address, []byte,
 		duration = 60
 	}
 
+	roomCode := strings.TrimSpace(msg.RoomName)
 	nowUTC := time.Now().UTC()
 	var icsPayload string
 	var gcalURL string
+	var formattedWhen string
 	var scheduleTextLine string
-	var scheduleHTMLBlock string
 
 	if msg.ScheduledFor != nil {
 		startUTC := msg.ScheduledFor.UTC()
 		endUTC := startUTC.Add(time.Duration(duration) * time.Minute)
-		formattedWhen := fmt.Sprintf("%s (%d min)", startUTC.Format("Mon, 02 Jan 2006 at 15:04 UTC"), duration)
-		gcalURL = buildGoogleCalendarURL(title, inviter, inviteLink, msg.RoomName, startUTC, endUTC)
+		formattedWhen = fmt.Sprintf(
+			"%s · %s – %s UTC (%d min)",
+			startUTC.Format("Mon, 02 Jan 2006"),
+			startUTC.Format("15:04"),
+			endUTC.Format("15:04"),
+			duration,
+		)
+		gcalURL = buildGoogleCalendarURL(title, inviter, inviteLink, roomCode, startUTC, endUTC)
 		icsPayload = buildICSInvite(icsParams{
-			UID:            buildCalendarUID(msg.MeetingID, msg.RoomName, s.domain),
+			UID:            buildCalendarUID(msg.MeetingID, roomCode, s.domain),
 			NowUTC:         nowUTC,
 			StartUTC:       startUTC,
 			EndUTC:         endUTC,
@@ -254,41 +261,25 @@ func (s *SMTPSender) buildInviteMessage(msg InviteEmail) (*mail.Address, []byte,
 			OrganizerEmail: s.fromAddr.Address,
 			AttendeeEmail:  toAddr.Address,
 			InviteLink:     inviteLink,
-			RoomName:       msg.RoomName,
+			RoomName:       roomCode,
 			Sequence:       msg.Sequence,
 		})
 		scheduleTextLine = fmt.Sprintf("When: %s\r\nAdd to Google Calendar: %s\r\n\r\n", formattedWhen, gcalURL)
-		scheduleHTMLBlock = fmt.Sprintf(
-			`<p style="margin:12px 0;padding:12px 14px;background:#f7f7f6;border:1px solid #e5e5e2;font-size:14px">`+
-				`<strong>When:</strong> %s<br>`+
-				`<a href="%s" style="color:#c81e1e;text-decoration:underline">Add to Google Calendar</a>`+
-				`</p>`,
-			html.EscapeString(formattedWhen),
-			html.EscapeString(gcalURL),
-		)
 	}
 
 	subject := fmt.Sprintf("Invitation: %s", title)
 	encodedSubject := mime.QEncoding.Encode("utf-8", subject)
 	messageID := fmt.Sprintf("<%s@%s>", randomHex(16), s.domain)
 
+	roomTextLine := ""
+	if roomCode != "" {
+		roomTextLine = fmt.Sprintf("\r\nRoom code: %s\r\n", roomCode)
+	}
 	plainBody := fmt.Sprintf(
-		"%s invited you to join the Kizuna meeting \"%s\".\r\n\r\n%sJoin using your invitation link:\r\n%s\r\n\r\nRoom Name: %s\r\n",
-		inviter, title, scheduleTextLine, inviteLink, msg.RoomName,
+		"%s invited you to join \"%s\" on Kizuna.\r\n\r\n%sJoin meeting:\r\n%s\r\n%s",
+		inviter, title, scheduleTextLine, inviteLink, roomTextLine,
 	)
-	escapedInviter := html.EscapeString(inviter)
-	escapedTitle := html.EscapeString(title)
-	escapedLink := html.EscapeString(inviteLink)
-	escapedRoom := html.EscapeString(msg.RoomName)
-	htmlBody := fmt.Sprintf(
-		`<!doctype html><html><body style="font-family:sans-serif;color:#111;line-height:1.5">`+
-			`<p><strong>%s</strong> invited you to join <strong>%s</strong> on Kizuna.</p>`+
-			`%s`+
-			`<p><a href="%s" style="display:inline-block;padding:10px 18px;background:#c81e1e;color:#fff;text-decoration:none;border-radius:4px">Join meeting</a></p>`+
-			`<p style="font-size:13px;color:#555">Or open this link: <a href="%s">%s</a><br>Room Name: <code>%s</code></p>`+
-			`</body></html>`,
-		escapedInviter, escapedTitle, scheduleHTMLBlock, escapedLink, escapedLink, escapedLink, escapedRoom,
-	)
+	htmlBody := renderInviteHTML(inviter, title, inviteLink, roomCode, formattedWhen, gcalURL)
 
 	outerContentType, outerBody, err := writeAlternativeParts(plainBody, htmlBody, icsPayload)
 	if err != nil {
@@ -316,6 +307,92 @@ func (s *SMTPSender) buildInviteMessage(msg InviteEmail) (*mail.Address, []byte,
 	full.Write(outerBody)
 
 	return toAddr, full.Bytes(), nil
+}
+
+func renderInviteHTML(inviter, title, inviteLink, roomCode, formattedWhen, gcalURL string) string {
+	escapedInviter := html.EscapeString(inviter)
+	escapedTitle := html.EscapeString(title)
+	escapedLink := html.EscapeString(inviteLink)
+	escapedRoom := html.EscapeString(roomCode)
+
+	preheader := fmt.Sprintf("%s invited you to %s on Kizuna", inviter, title)
+	if roomCode != "" {
+		preheader += fmt.Sprintf(" · Room code %s", roomCode)
+	}
+
+	var metaRows strings.Builder
+	if formattedWhen != "" {
+		fmt.Fprintf(&metaRows,
+			`<tr>`+
+				`<td style="padding:10px 0;border-bottom:1px solid #CFC6B5;font-size:12px;color:#524B43;width:104px;vertical-align:top">When</td>`+
+				`<td style="padding:10px 0;border-bottom:1px solid #CFC6B5;font-size:14px;color:#1A1715;vertical-align:top">%s</td>`+
+				`</tr>`,
+			html.EscapeString(formattedWhen),
+		)
+	}
+	if escapedRoom != "" {
+		fmt.Fprintf(&metaRows,
+			`<tr>`+
+				`<td style="padding:10px 0;border-bottom:1px solid #CFC6B5;font-size:12px;color:#524B43;width:104px;vertical-align:top">Room code</td>`+
+				`<td style="padding:10px 0;border-bottom:1px solid #CFC6B5;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:14px;letter-spacing:0.04em;color:#1A1715;vertical-align:top">%s</td>`+
+				`</tr>`,
+			escapedRoom,
+		)
+	}
+
+	metaBlock := ""
+	if metaRows.Len() > 0 {
+		metaBlock = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 28px 0;border-top:1px solid #CFC6B5;border-collapse:collapse">` +
+			metaRows.String() +
+			`</table>`
+	}
+
+	calendarAction := ""
+	if gcalURL != "" {
+		calendarAction = fmt.Sprintf(
+			`<td style="padding-left:20px;vertical-align:middle">`+
+				`<a href="%s" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;font-weight:500;color:#C10909;text-decoration:underline;text-underline-offset:3px">Add to Google Calendar</a>`+
+				`</td>`,
+			html.EscapeString(gcalURL),
+		)
+	}
+
+	return fmt.Sprintf(
+		`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>`+
+			`<body style="margin:0;padding:0;background-color:#F3EEE4;color:#1A1715;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased">`+
+			`<div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all">%s</div>`+
+			`<table role="presentation" width="100%%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F3EEE4;padding:32px 16px">`+
+			`<tr><td align="center">`+
+			`<table role="presentation" width="100%%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background-color:#FAF7F1;border:1px solid #CFC6B5">`+
+			`<tr><td style="padding:24px 32px 18px 32px;border-bottom:1px solid #CFC6B5">`+
+			`<span style="font-family:Georgia,'Times New Roman',serif;font-size:20px;font-weight:600;letter-spacing:-0.02em;color:#1A1715">Kizuna</span>`+
+			`<span style="font-family:Georgia,'Times New Roman',serif;font-size:18px;font-weight:600;color:#E80C0C;padding-left:6px">絆</span>`+
+			`</td></tr>`+
+			`<tr><td style="padding:32px 32px 28px 32px">`+
+			`<h1 style="margin:0 0 10px 0;font-family:Georgia,'Times New Roman',serif;font-size:28px;line-height:1.15;font-weight:600;letter-spacing:-0.02em;color:#1A1715">%s</h1>`+
+			`<p style="margin:0;font-size:15px;line-height:1.6;color:#524B43"><strong style="color:#1A1715;font-weight:600">%s</strong> invited you to join on Kizuna.</p>`+
+			`%s`+
+			`<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px"><tr>`+
+			`<td><a href="%s" style="display:inline-block;padding:13px 26px;background-color:#E80C0C;color:#FFFFFF;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;font-weight:600;line-height:1;text-decoration:none;border-radius:0">Join meeting &rarr;</a></td>`+
+			`%s`+
+			`</tr></table>`+
+			`</td></tr>`+
+			`<tr><td style="padding:18px 32px 24px 32px;border-top:1px solid #CFC6B5;font-size:12px;line-height:1.6;color:#524B43">`+
+			`If the button doesn't open, copy this link into your browser:<br>`+
+			`<a href="%s" style="color:#524B43;text-decoration:underline;word-break:break-all">%s</a>`+
+			`</td></tr>`+
+			`</table>`+
+			`</td></tr></table>`+
+			`</body></html>`,
+		html.EscapeString(preheader),
+		escapedTitle,
+		escapedInviter,
+		metaBlock,
+		escapedLink,
+		calendarAction,
+		escapedLink,
+		escapedLink,
+	)
 }
 
 func writeQuotedPrintablePart(w *multipart.Writer, contentType, body string) error {
@@ -414,7 +491,10 @@ func buildCalendarUID(meetingID, roomName, domain string) string {
 
 func buildGoogleCalendarURL(title, inviter, inviteLink, roomName string, startUTC, endUTC time.Time) string {
 	dates := startUTC.Format("20060102T150405Z") + "/" + endUTC.Format("20060102T150405Z")
-	details := fmt.Sprintf("%s invited you to join on Kizuna.\nJoin link: %s\nRoom: %s", inviter, inviteLink, roomName)
+	details := fmt.Sprintf("%s invited you to join on Kizuna.\nJoin link: %s", inviter, inviteLink)
+	if roomName != "" {
+		details += fmt.Sprintf("\nRoom code: %s", roomName)
+	}
 	q := url.Values{}
 	q.Set("action", "TEMPLATE")
 	q.Set("text", title)
@@ -425,12 +505,14 @@ func buildGoogleCalendarURL(title, inviter, inviteLink, roomName string, startUT
 }
 
 func buildICSInvite(p icsParams) string {
-	desc := fmt.Sprintf("%s invited you to join %s on Kizuna.\\nJoin link: %s\\nRoom: %s",
+	desc := fmt.Sprintf("%s invited you to join %s on Kizuna.\\nJoin link: %s",
 		escapeICSText(p.InviterName),
 		escapeICSText(p.Title),
 		escapeICSText(p.InviteLink),
-		escapeICSText(p.RoomName),
 	)
+	if p.RoomName != "" {
+		desc += fmt.Sprintf("\\nRoom code: %s", escapeICSText(p.RoomName))
+	}
 	lines := []string{
 		"BEGIN:VCALENDAR",
 		"VERSION:2.0",

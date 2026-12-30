@@ -169,6 +169,15 @@ func TestSMTPSender_DeliversMultipartSanitizedMessageOverPipe(t *testing.T) {
 	if !strings.Contains(got.data, "http://localhost:5173/invite/tok_12345") {
 		t.Errorf("expected invite link in email body")
 	}
+	if strings.Contains(got.data, "Room Name:") {
+		t.Errorf("expected 'Room code' label instead of 'Room Name:'")
+	}
+	if !strings.Contains(got.data, "Room code") || !strings.Contains(got.data, "abc-defg-hij") {
+		t.Errorf("expected room code in email body")
+	}
+	if !strings.Contains(got.data, "#F3EEE4") || !strings.Contains(got.data, "#E80C0C") {
+		t.Errorf("expected Kizuna brand palette in HTML email")
+	}
 }
 
 func TestSMTPSender_IncludesICSCalendarInviteWhenScheduled(t *testing.T) {

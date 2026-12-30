@@ -232,16 +232,21 @@ export function MeetingsPage() {
     e.preventDefault();
     setJoinError('');
     const trimmed = joinCode.trim();
-    const inviteMatch = trimmed.match(/^(?:https?:\/\/[^/]+)?\/invite\/([A-Za-z0-9_-]+)/);
+    const inviteMatch = trimmed.match(/^(?:https?:\/\/[^/]+)?\/invite\/([A-Za-z0-9_-]+)/i);
     if (inviteMatch) {
       navigate(`/invite/${encodeURIComponent(inviteMatch[1])}`, { viewTransition: true });
       return;
     }
-    const cleaned = trimmed
-      .replace(/^https?:\/\/[^/]+\/meetings\//, '')
+    let cleaned = trimmed
+      .replace(/^https?:\/\/[^/]+\/meetings\//i, '')
       .replace(/[/?#].*$/, '')
-      .trim();
-    if (cleaned && /^[a-zA-Z0-9-]+$/.test(cleaned)) {
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '-');
+    if (/^[a-z]{10}$/.test(cleaned)) {
+      cleaned = `${cleaned.slice(0, 3)}-${cleaned.slice(3, 7)}-${cleaned.slice(7)}`;
+    }
+    if (cleaned && /^[a-z0-9-]+$/.test(cleaned)) {
       navigate(`/meetings/${encodeURIComponent(cleaned)}`, { viewTransition: true });
       return;
     }
@@ -350,6 +355,9 @@ export function MeetingsPage() {
                 <input
                   id="join-room-input"
                   type="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={joinCode}
                   onChange={(e) => {
                     setJoinCode(e.target.value);

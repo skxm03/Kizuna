@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,7 +102,8 @@ func (r *MemoryRepository) GetMeetingByRoomName(ctx context.Context, roomName st
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	id, ok := r.byRoomName[roomName]
+	normalized := strings.ToLower(strings.TrimSpace(roomName))
+	id, ok := r.byRoomName[normalized]
 	if !ok {
 		return nil, domain.ErrMeetingNotFound
 	}
@@ -111,10 +113,11 @@ func (r *MemoryRepository) GetMeetingByRoomName(ctx context.Context, roomName st
 }
 
 func (r *MemoryRepository) GetMeetingByIDOrRoomName(ctx context.Context, idOrRoomName string) (*domain.Meeting, error) {
-	if m, err := r.GetMeetingByRoomName(ctx, idOrRoomName); err == nil {
+	normalized := strings.ToLower(strings.TrimSpace(idOrRoomName))
+	if m, err := r.GetMeetingByRoomName(ctx, normalized); err == nil {
 		return m, nil
 	}
-	return r.GetMeetingByID(ctx, idOrRoomName)
+	return r.GetMeetingByID(ctx, normalized)
 }
 
 func (r *MemoryRepository) UpdateMeetingStatus(ctx context.Context, id string, status domain.MeetingStatus, startedAt, endedAt *time.Time) error {

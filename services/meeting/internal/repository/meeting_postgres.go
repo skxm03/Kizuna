@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -123,8 +124,9 @@ func (r *PostgresRepository) GetMeetingByID(ctx context.Context, id string) (*do
 }
 
 func (r *PostgresRepository) GetMeetingByRoomName(ctx context.Context, roomName string) (*domain.Meeting, error) {
+	normalized := strings.ToLower(strings.TrimSpace(roomName))
 	query := `SELECT ` + meetingSelectColumns + ` FROM meetings WHERE room_name = $1`
-	m, err := scanMeetingRow(r.pool.QueryRow(ctx, query, roomName))
+	m, err := scanMeetingRow(r.pool.QueryRow(ctx, query, normalized))
 	if err != nil {
 		if errors.Is(err, domain.ErrMeetingNotFound) {
 			return nil, err
@@ -135,11 +137,12 @@ func (r *PostgresRepository) GetMeetingByRoomName(ctx context.Context, roomName 
 }
 
 func (r *PostgresRepository) GetMeetingByIDOrRoomName(ctx context.Context, idOrRoomName string) (*domain.Meeting, error) {
-	if domain.IsValidUUID(idOrRoomName) {
-		return r.GetMeetingByID(ctx, idOrRoomName)
+	normalized := strings.ToLower(strings.TrimSpace(idOrRoomName))
+	if domain.IsValidUUID(normalized) {
+		return r.GetMeetingByID(ctx, normalized)
 	}
-	if domain.IsValidRoomSlug(idOrRoomName) {
-		return r.GetMeetingByRoomName(ctx, idOrRoomName)
+	if domain.IsValidRoomSlug(normalized) {
+		return r.GetMeetingByRoomName(ctx, normalized)
 	}
 	return nil, domain.ErrMeetingNotFound
 }
