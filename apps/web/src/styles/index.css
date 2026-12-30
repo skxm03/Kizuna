@@ -434,6 +434,97 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   outline: none;
 }
 
+/* Custom architectural range sliders (volume & interactive gate threshold) */
+.kizuna-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.kizuna-slider:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.kizuna-slider::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--rule-strong);
+}
+
+.kizuna-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 14px;
+  margin-top: -6px;
+  border-radius: 0;
+  background: var(--ink);
+  border: 1px solid var(--bg);
+  transition: transform 120ms var(--ease-out), background-color 140ms ease;
+}
+
+.kizuna-slider:hover::-webkit-slider-thumb {
+  background: var(--red);
+}
+
+.kizuna-slider:active::-webkit-slider-thumb {
+  transform: scale(0.92);
+}
+
+.kizuna-slider::-moz-range-track {
+  height: 2px;
+  background: var(--rule-strong);
+  border: none;
+}
+
+.kizuna-slider::-moz-range-thumb {
+  width: 10px;
+  height: 14px;
+  border-radius: 0;
+  background: var(--ink);
+  border: 1px solid var(--bg);
+}
+
+/* Transparent overlay slider for integrated live sensitivity meter */
+.kizuna-gate-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: ew-resize;
+}
+
+.kizuna-gate-slider::-webkit-slider-runnable-track {
+  height: 24px;
+  background: transparent;
+}
+
+.kizuna-gate-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 3px;
+  height: 24px;
+  border-radius: 0;
+  background: var(--red);
+  box-shadow: 0 0 0 1px var(--bg);
+  cursor: ew-resize;
+}
+
+.kizuna-gate-slider::-moz-range-track {
+  height: 24px;
+  background: transparent;
+  border: none;
+}
+
+.kizuna-gate-slider::-moz-range-thumb {
+  width: 3px;
+  height: 24px;
+  border-radius: 0;
+  border: none;
+  background: var(--red);
+  cursor: ew-resize;
+}
+
 @keyframes kizuna-slide-in {
   from {
     opacity: 0;

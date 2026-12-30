@@ -6,7 +6,7 @@ import {
   useConnectionState,
   useRoomContext,
 } from '@livekit/components-react';
-import { ConnectionState, RoomEvent, ScreenSharePresets } from 'livekit-client';
+import { ConnectionState, RoomEvent, ScreenSharePresets, Track } from 'livekit-client';
 import {
   Copy,
   MicOff,
@@ -27,22 +27,25 @@ import { MeetingControls } from './meeting-controls';
 import { useMeetingChat } from './use-meeting-chat';
 import { classifyDisconnectReason } from './chat-state';
 
-const MEETING_SOUND_URLS = {
-  join: '/sounds/zen-start.mp3',
-  leave: '/sounds/zen-stop.mp3',
-  message: '/sounds/zen-notification.mp3',
+const MEETING_SOUNDS = {
+  join: { url: '/sounds/zen-start.mp3', volume: 0.55, rate: 1.0 },
+  leave: { url: '/sounds/zen-stop.mp3', volume: 0.55, rate: 1.0 },
+  message: { url: '/sounds/zen-notification.mp3', volume: 0.55, rate: 1.0 },
+  shareStart: { url: '/sounds/zen-start.mp3', volume: 0.42, rate: 1.25 },
+  shareStop: { url: '/sounds/zen-stop.mp3', volume: 0.42, rate: 1.25 },
 };
 const meetingSoundCache = {};
 const meetingSoundLastPlayed = {};
 
 function preloadMeetingSounds() {
   if (typeof Audio === 'undefined') return;
-  Object.entries(MEETING_SOUND_URLS).forEach(([kind, url]) => {
+  Object.entries(MEETING_SOUNDS).forEach(([kind, cfg]) => {
     if (meetingSoundCache[kind]) return;
     try {
-      const audio = new Audio(url);
+      const audio = new Audio(cfg.url);
       audio.preload = 'auto';
-      audio.volume = 0.55;
+      audio.volume = cfg.volume;
+      audio.playbackRate = cfg.rate;
       audio.load();
       meetingSoundCache[kind] = audio;
     } catch {
@@ -52,8 +55,8 @@ function preloadMeetingSounds() {
 }
 
 function playMeetingSound(kind) {
-  const url = MEETING_SOUND_URLS[kind];
-  if (!url || typeof Audio === 'undefined') return;
+  const cfg = MEETING_SOUNDS[kind];
+  if (!cfg || typeof Audio === 'undefined') return;
   const now = Date.now();
   const cooldownMs = kind === 'leave' ? 1200 : 250;
   if (now - (meetingSoundLastPlayed[kind] || 0) < cooldownMs) return;
@@ -62,11 +65,12 @@ function playMeetingSound(kind) {
   try {
     let audio = meetingSoundCache[kind];
     if (!audio) {
-      audio = new Audio(url);
+      audio = new Audio(cfg.url);
       audio.preload = 'auto';
-      audio.volume = 0.55;
       meetingSoundCache[kind] = audio;
     }
+    audio.volume = cfg.volume;
+    audio.playbackRate = cfg.rate;
     audio.currentTime = 0;
     audio.play()?.catch(() => {});
   } catch {
@@ -279,14 +283,32 @@ function JoinLeaveToasts() {
       pushToast('left', p);
       playMeetingSound('leave');
     };
+    const onTrackPublished = (pub) => {
+      if (pub?.source === Track.Source.ScreenShare) {
+        playMeetingSound('shareStart');
+      }
+    };
+    const onTrackUnpublished = (pub) => {
+      if (pub?.source === Track.Source.ScreenShare) {
+        playMeetingSound('shareStop');
+      }
+    };
 
     room.on(RoomEvent.ParticipantConnected, onConnected);
     room.on(RoomEvent.ParticipantDisconnected, onDisconnected);
+    room.on(RoomEvent.LocalTrackPublished, onTrackPublished);
+    room.on(RoomEvent.LocalTrackUnpublished, onTrackUnpublished);
+    room.on(RoomEvent.TrackPublished, onTrackPublished);
+    room.on(RoomEvent.TrackUnpublished, onTrackUnpublished);
 
     const activeTimers = timersRef.current;
     return () => {
       room.off(RoomEvent.ParticipantConnected, onConnected);
       room.off(RoomEvent.ParticipantDisconnected, onDisconnected);
+      room.off(RoomEvent.LocalTrackPublished, onTrackPublished);
+      room.off(RoomEvent.LocalTrackUnpublished, onTrackUnpublished);
+      room.off(RoomEvent.TrackPublished, onTrackPublished);
+      room.off(RoomEvent.TrackUnpublished, onTrackUnpublished);
       activeTimers.forEach((t) => window.clearTimeout(t));
       activeTimers.clear();
     };

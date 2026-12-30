@@ -198,8 +198,8 @@ export function ParticipantTile({
       {/* Active-speaker frame rendered above VideoTrack so the border is never occluded by video */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute inset-0 z-10 border-2 border-[var(--red)] transition-opacity ${
-          isSpeaking ? 'opacity-100 duration-75' : 'opacity-0 duration-200'
+        className={`pointer-events-none absolute inset-0 z-10 border-2 border-[var(--red)] transition-opacity ease-[var(--ease-out)] motion-reduce:transition-none ${
+          isSpeaking ? 'opacity-100 duration-[140ms]' : 'opacity-0 duration-[320ms]'
         }`}
       />
 

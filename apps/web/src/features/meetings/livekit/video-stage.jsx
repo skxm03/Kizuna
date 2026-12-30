@@ -3,7 +3,6 @@ import {
   useParticipants,
   useSpeakingParticipants,
   useTracks,
-  useVisualStableUpdate,
 } from '@livekit/components-react';
 import { Track } from 'livekit-client';
 import { ChevronLeft, ChevronRight, MonitorUp, PinOff } from 'lucide-react';
@@ -19,13 +18,54 @@ import {
   MOBILE_PAGE_SIZE,
   getGridDimensions,
   getScreenShareKey,
-  orderFilmstripTracks,
   paginateTracks,
   resolveActiveScreenShare,
   resolveSpotlightIdentity,
   resolveStageView,
   selectSpeakerCandidate,
+  stabilizeTrackSlots,
 } from './stage-layout';
+
+function sameStringList(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Keeps visible tile positions stable while everyone fits on screen; only swaps an
+ * off-screen active speaker into the least-recently-active visible slot on overflow.
+ */
+function useStableTrackSlots({
+  tracks,
+  maxVisible,
+  excludeIdentity = null,
+  pinnedIdentity = null,
+}) {
+  const [seatedIds, setSeatedIds] = useState([]);
+
+  const result = useMemo(
+    () =>
+      stabilizeTrackSlots({
+        tracks,
+        prevIds: seatedIds,
+        maxVisible,
+        excludeIdentity,
+        pinnedIdentity,
+      }),
+    [tracks, seatedIds, maxVisible, excludeIdentity, pinnedIdentity]
+  );
+
+  useEffect(() => {
+    if (!sameStringList(seatedIds, result.visibleIds)) {
+      setSeatedIds(result.visibleIds);
+    }
+  }, [seatedIds, result.visibleIds]);
+
+  return result.tracks;
+}
 
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(() =>
@@ -226,17 +266,45 @@ export function VideoStage({
     onHasActiveShareChange?.(hasActiveShare);
   }, [hasActiveShare, onHasActiveShareChange]);
 
-  // Stabilizes slots across pages so active speakers float onto Page 1 without thrashing
-  const stableTracks = useVisualStableUpdate(rawTracks, pageSize);
   const spotlight = useSpotlightParticipant(
     participants,
     pinnedIdentity,
     onClearPin
   );
 
+  const stageView = resolveStageView({
+    layoutMode,
+    hasActiveShare,
+    isPersonPinned: Boolean(pinnedIdentity),
+  });
+
+  const spotlightTrack =
+    rawTracks.find((t) => t.participant.identity === spotlight.identity) ||
+    rawTracks[0] ||
+    null;
+
+  const maxFilmstrip = Math.max(1, pageSize - 1);
+
+  // Stable slot ordering for Grid (no reordering when everyone fits; LRU swap only on overflow)
+  const stableGridCameras = useStableTrackSlots({
+    tracks: rawTracks,
+    maxVisible: Math.max(1, pageSize - screenShares.length),
+    excludeIdentity: null,
+    pinnedIdentity,
+  });
+
+  // Stable slot ordering for Side Rail (shared by Speaker & Presentation views)
+  const stableRailTracks = useStableTrackSlots({
+    tracks: rawTracks,
+    maxVisible: maxFilmstrip,
+    excludeIdentity:
+      stageView === 'speaker' ? spotlightTrack?.participant?.identity || null : null,
+    pinnedIdentity,
+  });
+
   const gridTracks = useMemo(
-    () => [...screenShares, ...stableTracks],
-    [screenShares, stableTracks]
+    () => [...screenShares, ...stableGridCameras],
+    [screenShares, stableGridCameras]
   );
 
   const totalPages = Math.max(1, Math.ceil(gridTracks.length / pageSize));
@@ -254,44 +322,28 @@ export function VideoStage({
     );
   }
 
-  const stageView = resolveStageView({
-    layoutMode,
-    hasActiveShare,
-    isPersonPinned: Boolean(pinnedIdentity),
-  });
-
   // PRESENTATION VIEW (Sidebar or Spotlight while a screen share is active)
   if (stageView === 'presentation') {
-    const orderedCameras = orderFilmstripTracks(rawTracks, null);
     return (
       <ScreenShareStage
         screenShares={screenShares}
         activeShare={activeShare}
         onSelectShare={setSelectedShareKey}
-        cameraTracks={orderedCameras}
+        cameraTracks={stableRailTracks}
         hostId={hostId}
         pinnedIdentity={pinnedIdentity}
         onTogglePin={onTogglePin}
         onOpenPeople={onOpenPeople}
-        maxFilmstrip={Math.max(1, pageSize - 1)}
+        maxFilmstrip={maxFilmstrip}
         hideFilmstrip={layoutMode === 'focus'}
       />
     );
   }
 
   // SPEAKER / SPOTLIGHT VIEW (shares the exact same adaptive right-hand rail as Presentation)
-  if (stageView === 'speaker') {
-    const spotlightTrack =
-      rawTracks.find((t) => t.participant.identity === spotlight.identity) ||
-      rawTracks[0];
-
-    const filmstripTracks = orderFilmstripTracks(
-      rawTracks,
-      spotlightTrack.participant.identity
-    );
-    const maxFilmstrip = Math.max(1, pageSize - 1);
-    const visibleFilmstrip = filmstripTracks.slice(0, maxFilmstrip);
-    const overflowCount = filmstripTracks.length - visibleFilmstrip.length;
+  if (stageView === 'speaker' && spotlightTrack) {
+    const visibleFilmstrip = stableRailTracks.slice(0, maxFilmstrip);
+    const overflowCount = stableRailTracks.length - visibleFilmstrip.length;
 
     return (
       <div className="@container flex min-h-0 min-w-0 flex-1">

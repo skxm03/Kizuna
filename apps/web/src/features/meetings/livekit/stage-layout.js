@@ -159,6 +159,118 @@ export function selectSpeakerCandidate({ activeSpeakers, currentSpotlightId, has
 }
 
 /**
+ * Maintains a stable, non-thrashing visible slot order for both the Side Rail and Grid:
+ * - While all eligible participants fit within `maxVisible`, tiles never reorder when people speak.
+ * - When more participants exist than `maxVisible`, an off-screen active speaker swaps in-place
+ *   with the least-recently-active visible tile (skipping pinned or currently speaking tiles),
+ *   keeping every other visible tile anchored in its slot.
+ */
+export function stabilizeTrackSlots({
+  tracks,
+  prevIds = [],
+  maxVisible,
+  excludeIdentity = null,
+  pinnedIdentity = null,
+}) {
+  const eligible = excludeIdentity
+    ? tracks.filter((t) => t.participant.identity !== excludeIdentity)
+    : [...tracks];
+
+  if (eligible.length === 0) {
+    return { tracks: [], visibleIds: [] };
+  }
+
+  const limit = Math.max(1, maxVisible);
+  const byId = new Map(eligible.map((t) => [t.participant.identity, t]));
+
+  // Initial priority order used only to fill newly vacated slots or rank off-screen candidates.
+  const rankTracks = (list) =>
+    [...list].sort((a, b) => {
+      const pa = a.participant;
+      const pb = b.participant;
+      if (Boolean(pa.isLocal) !== Boolean(pb.isLocal)) {
+        return pa.isLocal ? 1 : -1;
+      }
+      if (Boolean(pa.isSpeaking) !== Boolean(pb.isSpeaking)) {
+        return pb.isSpeaking ? 1 : -1;
+      }
+      const spokeDiff = getLastSpokeMs(pb) - getLastSpokeMs(pa);
+      if (spokeDiff !== 0) return spokeDiff;
+      return Number(Boolean(pb.isCameraEnabled)) - Number(Boolean(pa.isCameraEnabled));
+    });
+
+  // 1. Preserve existing visible slots for participants still present.
+  const visible = [];
+  const visibleSet = new Set();
+  for (const id of prevIds) {
+    if (visible.length >= limit) break;
+    if (byId.has(id) && !visibleSet.has(id)) {
+      visible.push(id);
+      visibleSet.add(id);
+    }
+  }
+
+  // 2. Fill any open slots up to `limit` without disturbing already-seated tiles.
+  if (visible.length < limit) {
+    const unseated = rankTracks(
+      eligible.filter((t) => !visibleSet.has(t.participant.identity))
+    );
+    for (const track of unseated) {
+      if (visible.length >= limit) break;
+      const id = track.participant.identity;
+      visible.push(id);
+      visibleSet.add(id);
+    }
+  }
+
+  // 3. Only when there is overflow, swap an off-screen active speaker into the least-active visible slot.
+  if (eligible.length > limit) {
+    const offScreenSpeakers = rankTracks(
+      eligible.filter(
+        (t) =>
+          !visibleSet.has(t.participant.identity) && Boolean(t.participant.isSpeaking)
+      )
+    );
+
+    for (const incoming of offScreenSpeakers) {
+      const incomingId = incoming.participant.identity;
+      let evictIndex = -1;
+      let evictScore = Infinity;
+
+      for (let i = 0; i < visible.length; i += 1) {
+        const candidate = byId.get(visible[i])?.participant;
+        if (!candidate) continue;
+        if (candidate.identity === pinnedIdentity || candidate.isSpeaking) continue;
+
+        // Lower score = less active (older lastSpokeAt, camera off, remote/local).
+        const spokeMs = getLastSpokeMs(candidate);
+        const camBonus = candidate.isCameraEnabled ? 1 : 0;
+        const score = spokeMs * 2 + camBonus;
+        if (score < evictScore) {
+          evictScore = score;
+          evictIndex = i;
+        }
+      }
+
+      if (evictIndex === -1) break;
+      visibleSet.delete(visible[evictIndex]);
+      visible[evictIndex] = incomingId;
+      visibleSet.add(incomingId);
+    }
+  }
+
+  const offScreen = rankTracks(
+    eligible.filter((t) => !visibleSet.has(t.participant.identity))
+  );
+  const ordered = [
+    ...visible.map((id) => byId.get(id)).filter(Boolean),
+    ...offScreen,
+  ];
+
+  return { tracks: ordered, visibleIds: visible };
+}
+
+/**
  * Orders non-spotlight tiles for the Speaker-view filmstrip:
  * speaking remotes -> newest lastSpokeAt -> camera-on -> local last.
  */

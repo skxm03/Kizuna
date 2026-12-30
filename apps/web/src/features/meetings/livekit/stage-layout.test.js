@@ -10,6 +10,7 @@ import {
   resolveSpotlightIdentity,
   selectSpeakerCandidate,
   orderFilmstripTracks,
+  stabilizeTrackSlots,
   resolveStageView,
   getScreenShareKey,
   resolveActiveScreenShare,
@@ -278,5 +279,74 @@ describe('canBrowserShareScreen', () => {
     assert.equal(canBrowserShareScreen({}), false);
     assert.equal(canBrowserShareScreen({ mediaDevices: {} }), false);
     assert.equal(canBrowserShareScreen({ mediaDevices: { getDisplayMedia: () => {} } }), true);
+  });
+});
+
+describe('stabilizeTrackSlots', () => {
+  const makeTrack = (identity, overrides = {}) => ({
+    participant: {
+      identity,
+      isLocal: false,
+      isSpeaking: false,
+      isCameraEnabled: true,
+      lastSpokeAt: null,
+      ...overrides,
+    },
+  });
+
+  it('never reorders visible tiles when all participants fit within capacity', () => {
+    const initial = [
+      makeTrack('alice', { lastSpokeAt: 100 }),
+      makeTrack('bob', { lastSpokeAt: 200 }),
+      makeTrack('carol', { lastSpokeAt: 50 }),
+    ];
+    const first = stabilizeTrackSlots({ tracks: initial, prevIds: [], maxVisible: 4 });
+    assert.deepEqual(first.visibleIds, ['bob', 'alice', 'carol']);
+
+    // Carol starts speaking — because everyone fits (3 <= 4), order must stay locked
+    const nextTracks = [
+      makeTrack('alice', { lastSpokeAt: 100 }),
+      makeTrack('bob', { lastSpokeAt: 200 }),
+      makeTrack('carol', { isSpeaking: true, lastSpokeAt: 500 }),
+    ];
+    const second = stabilizeTrackSlots({
+      tracks: nextTracks,
+      prevIds: first.visibleIds,
+      maxVisible: 4,
+    });
+    assert.deepEqual(second.visibleIds, ['bob', 'alice', 'carol']);
+  });
+
+  it('swaps an off-screen speaker into the least-recently-active visible slot in-place', () => {
+    const tracks = [
+      makeTrack('alice', { lastSpokeAt: 300 }),
+      makeTrack('bob', { lastSpokeAt: 100 }), // least active visible
+      makeTrack('carol', { lastSpokeAt: 400 }),
+      makeTrack('dave', { isSpeaking: true, lastSpokeAt: 500 }), // off-screen speaker
+    ];
+    const result = stabilizeTrackSlots({
+      tracks,
+      prevIds: ['alice', 'bob', 'carol'],
+      maxVisible: 3,
+    });
+    // Dave replaces Bob at index 1; Alice (0) and Carol (2) stay anchored
+    assert.deepEqual(result.visibleIds, ['alice', 'dave', 'carol']);
+    assert.equal(result.tracks[3].participant.identity, 'bob');
+  });
+
+  it('does not evict a pinned or currently speaking visible participant', () => {
+    const tracks = [
+      makeTrack('alice', { lastSpokeAt: 10 }), // pinned -> protected
+      makeTrack('bob', { isSpeaking: true, lastSpokeAt: 20 }), // speaking -> protected
+      makeTrack('carol', { lastSpokeAt: 200 }), // only evictable slot
+      makeTrack('dave', { isSpeaking: true, lastSpokeAt: 500 }),
+    ];
+    const result = stabilizeTrackSlots({
+      tracks,
+      prevIds: ['alice', 'bob', 'carol'],
+      maxVisible: 3,
+      pinnedIdentity: 'alice',
+    });
+    assert.deepEqual(result.visibleIds, ['alice', 'bob', 'dave']);
   });
 });

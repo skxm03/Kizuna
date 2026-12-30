@@ -4,13 +4,18 @@ import {
   useMediaDeviceSelect,
   useParticipants,
 } from '@livekit/components-react';
-import { ScreenSharePresets, supportsAudioOutputSelection } from 'livekit-client';
+import {
+  ScreenSharePresets,
+  Track,
+  supportsAudioOutputSelection,
+} from 'livekit-client';
 import { AnimatedCheck } from '@/components/ui/enso-loader';
 import {
   Check,
   ChevronUp,
   Copy,
   FileText,
+  Headphones,
   LayoutGrid,
   LogOut,
   MessageSquare,
@@ -21,6 +26,7 @@ import {
   MoreHorizontal,
   PanelRight,
   PhoneOff,
+  PictureInPicture2,
   Square,
   Users,
   Video,
@@ -29,6 +35,14 @@ import {
   X,
 } from 'lucide-react';
 import { canBrowserShareScreen, classifyScreenShareError } from './stage-layout';
+import { usePipControls } from './use-pip-controls';
+import {
+  DEFAULT_MIC_SETTINGS,
+  KizunaMicProcessor,
+  formatThresholdDb,
+  loadMicSettings,
+  saveMicSettings,
+} from './mic-processor';
 
 const SCREEN_SHARE_CAPTURE_OPTIONS = {
   audio: true,
@@ -44,6 +58,194 @@ const SCREEN_SHARE_CAPTURE_OPTIONS = {
 const SCREEN_SHARE_PUBLISH_OPTIONS = {
   scalabilityMode: 'L1T3',
 };
+
+function MicSettingsPopover({
+  devices,
+  activeDeviceId,
+  onSelect,
+  settings,
+  onChangeSettings,
+  meter,
+  isMicEnabled,
+  isTesting,
+  onToggleTest,
+  onClose,
+}) {
+  const isModified =
+    settings.volume !== DEFAULT_MIC_SETTINGS.volume ||
+    settings.threshold !== DEFAULT_MIC_SETTINGS.threshold;
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Microphone settings"
+      className="kizuna-popover absolute bottom-full left-0 z-30 mb-2 w-72 border border-[var(--rule-strong)] bg-[var(--bg)] shadow-lg"
+    >
+      <div className="border-b border-[var(--rule)] px-3 py-2">
+        <span className="text-xs font-medium text-[var(--ink2)]">Microphone</span>
+      </div>
+
+      <div className="max-h-36 overflow-y-auto py-1">
+        {devices.length === 0 ? (
+          <div className="px-3 py-2 text-xs text-[var(--ink2)]">No devices found</div>
+        ) : (
+          devices.map((device, idx) => {
+            const isActive = device.deviceId === activeDeviceId;
+            return (
+              <button
+                key={device.deviceId || idx}
+                type="button"
+                role="menuitemradio"
+                aria-checked={isActive}
+                onClick={() => {
+                  onSelect(device.deviceId);
+                  onClose();
+                }}
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                  isActive
+                    ? 'bg-[var(--s1)] font-semibold text-[var(--ink)]'
+                    : 'text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <span className="truncate">
+                  {device.label || `Microphone ${idx + 1}`}
+                </span>
+                {isActive && (
+                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
+                )}
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      <div className="space-y-4 border-t border-[var(--rule)] px-3.5 py-3.5">
+        {/* Input volume (0–200% gain with 100% center mark) */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <label htmlFor="mic-volume-slider" className="font-medium text-[var(--ink)]">
+              Input volume
+            </label>
+            <span className="tabular-nums text-[var(--ink2)]">
+              {settings.volume}%
+            </span>
+          </div>
+          <div className="relative flex h-4 items-center">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-1/2 h-2.5 w-px -translate-x-1/2 -translate-y-1/2 bg-[var(--rule-strong)]"
+            />
+            <input
+              id="mic-volume-slider"
+              type="range"
+              min={0}
+              max={200}
+              step={5}
+              value={settings.volume}
+              onChange={(e) =>
+                onChangeSettings({ ...settings, volume: Number(e.target.value) })
+              }
+              className="kizuna-slider relative z-10 h-4 w-full"
+            />
+          </div>
+        </div>
+
+        {/* Input sensitivity (integrated live dBFS meter + draggable scarlet gate bar) */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <label htmlFor="mic-threshold-slider" className="font-medium text-[var(--ink)]">
+              Input sensitivity
+            </label>
+            <span className="tabular-nums text-[var(--ink2)]">
+              {formatThresholdDb(settings.threshold)}
+            </span>
+          </div>
+
+          <div className="relative h-6 w-full overflow-hidden border border-[var(--rule)] bg-[var(--s1)]">
+            {/* Gated-out zone tint to the left of the threshold */}
+            {settings.threshold > 0 && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 bg-[var(--bg)]/55"
+                style={{ width: `${settings.threshold}%` }}
+              />
+            )}
+
+            {/* Live smoothed dBFS input fill */}
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-y-0 left-0 transition-[width,background-color] duration-75 ${
+                isMicEnabled && meter.gateOpen
+                  ? 'bg-[var(--ok)]/80'
+                  : 'bg-[var(--ink2)]/35'
+              }`}
+              style={{ width: `${isMicEnabled ? meter.level : 0}%` }}
+            />
+
+            {/* Draggable scarlet gate thumb directly overlaid on the live meter */}
+            <input
+              id="mic-threshold-slider"
+              type="range"
+              min={0}
+              max={90}
+              step={1}
+              value={settings.threshold}
+              onChange={(e) =>
+                onChangeSettings({ ...settings, threshold: Number(e.target.value) })
+              }
+              aria-label="Input sensitivity noise gate threshold"
+              className="kizuna-gate-slider absolute inset-0 z-10 h-full w-full"
+            />
+          </div>
+
+          <p className="text-[11px] leading-snug text-[var(--ink2)]">
+            {settings.threshold === 0
+              ? 'Drag right to filter out background noise.'
+              : 'Sounds left of the red bar stay muted.'}
+          </p>
+        </div>
+
+        {/* Mic loopback test + reset */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            disabled={!isMicEnabled}
+            onClick={onToggleTest}
+            className={`btn-hanko flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              isTesting
+                ? 'border-[var(--red)] bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
+                : 'border-[var(--rule-strong)] bg-transparent text-[var(--ink)] hover:bg-[var(--s1)]'
+            }`}
+          >
+            <Headphones className="h-3.5 w-3.5" />
+            <span>{isTesting ? 'Stop test' : 'Test mic'}</span>
+          </button>
+
+          {isModified && (
+            <button
+              type="button"
+              onClick={() => onChangeSettings({ ...DEFAULT_MIC_SETTINGS })}
+              className="h-8 cursor-pointer px-2 text-xs text-[var(--ink2)] transition-colors hover:text-[var(--ink)]"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+
+        {isTesting && (
+          <p className="text-[11px] text-[var(--ink2)]">
+            Playing back processed mic. Use headphones to avoid echo.
+          </p>
+        )}
+        {!isMicEnabled && (
+          <p className="text-[11px] text-[var(--ink2)]">
+            Unmute your mic to preview level and playback.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function DevicePopover({ title, devices, activeDeviceId, onSelect, onClose }) {
   return (
@@ -153,7 +355,12 @@ export function MeetingControls({
   const [showMoreSheet, setShowMoreSheet] = useState(false);
   const [deviceError, setDeviceError] = useState('');
   const [pendingToggle, setPendingToggle] = useState(null); // 'mic' | 'cam' | 'screen' | null
+  const [micSettings, setMicSettings] = useState(() => loadMicSettings());
+  const [isMicTesting, setIsMicTesting] = useState(false);
+  const [micMeter, setMicMeter] = useState({ level: 0, gateOpen: true });
   const controlsRef = useRef(null);
+  const processorRef = useRef(null);
+  const attachedTrackRef = useRef(null);
 
   const showSpeakerSelect =
     supportsAudioOutputSelection() && speakerSelect.devices.length > 0;
@@ -255,6 +462,105 @@ export function MeetingControls({
       setDeviceError(`Unable to switch ${label}.`);
     }
   };
+
+  const handleUpdateMicSettings = (next) => {
+    setMicSettings(next);
+    saveMicSettings(next);
+  };
+
+  // Auto-stop mic playback test if the mic popover closes or mic is muted.
+  useEffect(() => {
+    if ((openMenu !== 'mic' || !isMicrophoneEnabled) && isMicTesting) {
+      setIsMicTesting(false);
+    }
+  }, [openMenu, isMicrophoneEnabled, isMicTesting]);
+
+  // Attach/detach KizunaMicProcessor on the live local mic track when volume/gate/menu requires it.
+  const micTrack =
+    isMicrophoneEnabled
+      ? localParticipant.getTrackPublication(Track.Source.Microphone)?.track || null
+      : null;
+
+  const needsMicProcessor =
+    Boolean(micTrack) &&
+    (openMenu === 'mic' ||
+      micSettings.volume !== DEFAULT_MIC_SETTINGS.volume ||
+      micSettings.threshold > 0);
+
+  useEffect(() => {
+    if (!needsMicProcessor || !micTrack) {
+      const prevTrack = attachedTrackRef.current;
+      if (prevTrack && typeof prevTrack.stopProcessor === 'function') {
+        prevTrack.stopProcessor().catch(() => {});
+      }
+      attachedTrackRef.current = null;
+      if (processorRef.current) {
+        processorRef.current.setMonitoring(false);
+        processorRef.current.setMeterListener(null);
+        processorRef.current.destroy().catch(() => {});
+        processorRef.current = null;
+      }
+      setMicMeter({ level: 0, gateOpen: true });
+      return undefined;
+    }
+
+    if (attachedTrackRef.current === micTrack && processorRef.current) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    const processor = new KizunaMicProcessor(micSettings);
+    processorRef.current = processor;
+    attachedTrackRef.current = micTrack;
+
+    if (typeof micTrack.setProcessor === 'function') {
+      micTrack.setProcessor(processor).catch(() => {
+        if (!cancelled) {
+          attachedTrackRef.current = null;
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [needsMicProcessor, micTrack]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Push live slider + loopback changes to active processor without restarting the track.
+  useEffect(() => {
+    if (!processorRef.current) return;
+    processorRef.current.setSettings(micSettings);
+    processorRef.current.setMonitoring(isMicTesting && openMenu === 'mic' && isMicrophoneEnabled);
+    processorRef.current.setMeterListener(
+      openMenu === 'mic'
+        ? (level, gateOpen) => setMicMeter({ level, gateOpen })
+        : null
+    );
+  }, [micSettings, isMicTesting, openMenu, isMicrophoneEnabled, needsMicProcessor]);
+
+  // Clean up processor on unmount.
+  useEffect(() => {
+    return () => {
+      const prevTrack = attachedTrackRef.current;
+      if (prevTrack && typeof prevTrack.stopProcessor === 'function') {
+        prevTrack.stopProcessor().catch(() => {});
+      }
+      processorRef.current?.destroy().catch(() => {});
+      processorRef.current = null;
+      attachedTrackRef.current = null;
+    };
+  }, []);
+
+  const { isPipSupported, isPipOpen, togglePip, pipPortal } = usePipControls({
+    isMicrophoneEnabled,
+    isCameraEnabled,
+    isScreenShareEnabled,
+    showScreenShare: screenShareSupported && (screenShareAllowed || isScreenShareEnabled),
+    pendingToggle,
+    onToggleMic: handleToggleMic,
+    onToggleCam: handleToggleCam,
+    onToggleScreenShare: handleToggleScreenShare,
+  });
 
   const drawerButtonClass = (tab) =>
     `relative flex h-10 cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors ${
@@ -420,8 +726,7 @@ export function MeetingControls({
                 <ChevronUp className="h-3.5 w-3.5" />
               </button>
               {openMenu === 'mic' && (
-                <DevicePopover
-                  title="Microphone"
+                <MicSettingsPopover
                   devices={micSelect.devices}
                   activeDeviceId={micSelect.activeDeviceId}
                   onSelect={(id) =>
@@ -432,6 +737,12 @@ export function MeetingControls({
                       'audioDeviceId'
                     )
                   }
+                  settings={micSettings}
+                  onChangeSettings={handleUpdateMicSettings}
+                  meter={micMeter}
+                  isMicEnabled={isMicrophoneEnabled}
+                  isTesting={isMicTesting}
+                  onToggleTest={() => setIsMicTesting((v) => !v)}
                   onClose={() => setOpenMenu(null)}
                 />
               )}
@@ -500,7 +811,7 @@ export function MeetingControls({
                 onClick={handleToggleScreenShare}
                 className={`flex h-10 cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                   isScreenShareEnabled
-                    ? 'bg-[var(--ink)] text-[var(--bg)] hover:opacity-90'
+                    ? mutedSurfaceClass
                     : 'bg-[var(--s1)] text-[var(--ink)] hover:bg-[var(--s2)]'
                 }`}
                 title={
@@ -661,6 +972,23 @@ export function MeetingControls({
                 </div>
               )}
             </div>
+
+            {isPipSupported && (
+              <button
+                type="button"
+                onClick={togglePip}
+                className={`flex h-10 w-10 cursor-pointer items-center justify-center transition-colors ${
+                  isPipOpen
+                    ? mutedSurfaceClass
+                    : 'bg-[var(--s1)] text-[var(--ink2)] hover:bg-[var(--s2)] hover:text-[var(--ink)]'
+                }`}
+                title={isPipOpen ? 'Close mini controls' : 'Pop out mini controls'}
+                aria-label={isPipOpen ? 'Close mini controls' : 'Pop out mini controls'}
+                aria-pressed={isPipOpen}
+              >
+                <PictureInPicture2 className="h-4 w-4" />
+              </button>
+            )}
 
             <span aria-hidden="true" className="mx-1 h-5 w-px bg-[var(--rule)]" />
 
@@ -951,6 +1279,7 @@ export function MeetingControls({
           </div>
         </div>
       )}
+      {pipPortal}
     </>
   );
 }
