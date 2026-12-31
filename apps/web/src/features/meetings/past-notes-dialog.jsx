@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Copy, X } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
 import { normalizeApiError } from '@/lib/api-error';
+import { useExitController } from '@/lib/use-motion';
 import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
 import { NotesExportMenu } from './notes-export-menu';
 
@@ -10,14 +11,17 @@ export function PastNotesDialog({ meeting, onClose }) {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const { backdropRef, panelRef, requestClose } = useExitController(onClose, {
+    preset: 'modal',
+  });
 
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') requestClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [requestClose]);
 
   useEffect(() => {
     if (!meeting?.id) return undefined;
@@ -57,15 +61,19 @@ export function PastNotesDialog({ meeting, onClose }) {
 
   return (
     <div
+      ref={backdropRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="past-notes-title"
-      className="kizuna-modal-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
-      <div className="kizuna-modal-panel flex max-h-[85dvh] w-full flex-col border-t border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] sm:max-w-2xl sm:border">
+      <div
+        ref={panelRef}
+        className="flex max-h-[85dvh] w-full flex-col border-t border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] sm:max-w-2xl sm:border"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-[var(--rule)] px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <h2
@@ -81,7 +89,7 @@ export function PastNotesDialog({ meeting, onClose }) {
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="Close notes"
             className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)]"
           >

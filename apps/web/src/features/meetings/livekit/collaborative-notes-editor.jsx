@@ -16,6 +16,7 @@ import {
   Strikethrough,
 } from 'lucide-react';
 import { AnimatedCheck } from '@/components/ui/enso-loader';
+import { usePresence } from '@/lib/use-motion';
 import { NotesExportMenu } from '../notes-export-menu';
 
 /**
@@ -100,6 +101,10 @@ export function CollaborativeNotesEditor({
 }) {
   const [copied, setCopied] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
+  const { isMounted: showToolbar, panelRef: toolbarRef } = usePresence(
+    Boolean(canEdit && hasSelection),
+    { preset: 'popoverUp' }
+  );
 
   const editor = useEditor(
     {
@@ -139,23 +144,26 @@ export function CollaborativeNotesEditor({
   );
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     editor.setEditable(canEdit);
     if (!canEdit) setHasSelection(false);
   }, [editor, canEdit]);
 
   useEffect(() => {
-    if (!editor || !cursorUser) return;
-    editor.commands.updateUser(cursorUser);
+    if (!editor || editor.isDestroyed || !cursorUser) return;
+    editor.chain().updateUser(cursorUser).run();
   }, [editor, cursorUser]);
 
   useEffect(() => {
-    if (!editor) return undefined;
-    registerMarkdownSerializer(() => serializeNode(editor.getJSON()));
+    if (!editor || editor.isDestroyed) return undefined;
+    registerMarkdownSerializer(() =>
+      editor.isDestroyed ? '' : serializeNode(editor.getJSON())
+    );
     return () => registerMarkdownSerializer(null);
   }, [editor, registerMarkdownSerializer]);
 
-  const getMarkdown = () => (editor ? serializeNode(editor.getJSON()) : '');
+  const getMarkdown = () =>
+    editor && !editor.isDestroyed ? serializeNode(editor.getJSON()) : '';
 
   const handleCopy = () => {
     const md = getMarkdown();
@@ -235,11 +243,12 @@ export function CollaborativeNotesEditor({
           )}
         </div>
 
-        {canEdit && hasSelection && editor && (
+        {showToolbar && editor && !editor.isDestroyed && (
           <div
+            ref={toolbarRef}
             role="toolbar"
             aria-label="Text formatting"
-            className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 border border-[var(--rule-strong)] bg-[var(--s1)] px-1.5 py-1 shadow-lg"
+            className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 origin-bottom items-center gap-0.5 border border-[var(--rule-strong)] bg-[var(--s1)] px-1.5 py-1 shadow-lg"
           >
             {[
               {

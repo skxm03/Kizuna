@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FileText, Printer } from 'lucide-react';
+import { useMagneticListHover, usePresence } from '@/lib/use-motion';
 
 function escapeHtml(text) {
   return String(text || '')
@@ -225,6 +226,11 @@ export function NotesExportMenu({
 }) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef(null);
+  const menuHover = useMagneticListHover({ duration: 0.16 });
+  const { isMounted, panelRef } = usePresence(open, {
+    preset: dropUp ? 'popoverUp' : 'popoverDown',
+    onExited: menuHover.hide,
+  });
 
   useEffect(() => {
     if (!open) return undefined;
@@ -282,31 +288,50 @@ export function NotesExportMenu({
         <ChevronDown className="h-3 w-3 opacity-70" />
       </button>
 
-      {open && (
+      {isMounted && (
         <div
+          ref={panelRef}
           role="menu"
+          onPointerLeave={menuHover.hide}
           className={`absolute z-40 w-44 border border-[var(--rule-strong)] bg-[var(--bg)] py-1 shadow-lg ${
             align === 'left' ? 'left-0' : 'right-0'
-          } ${dropUp ? 'bottom-full mb-1' : 'top-full mt-1'}`}
+          } ${
+            dropUp
+              ? align === 'left'
+                ? 'bottom-full mb-1 origin-bottom-left'
+                : 'bottom-full mb-1 origin-bottom-right'
+              : align === 'left'
+                ? 'top-full mt-1 origin-top-left'
+                : 'top-full mt-1 origin-top-right'
+          }`}
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={handleExportPdf}
-            className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
-          >
-            <Printer className="h-3.5 w-3.5 text-[var(--ink2)]" />
-            <span>Save as PDF</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={handleExportMd}
-            className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
-          >
-            <FileText className="h-3.5 w-3.5 text-[var(--ink2)]" />
-            <span>Markdown (.md)</span>
-          </button>
+          <div className="relative">
+            <div
+              ref={menuHover.highlightRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-[var(--s1)] opacity-0"
+            />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={handleExportPdf}
+              onPointerEnter={(e) => menuHover.moveToRow(e.currentTarget)}
+              className="relative z-10 flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)]"
+            >
+              <Printer className="h-3.5 w-3.5 text-[var(--ink2)]" />
+              <span>Save as PDF</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={handleExportMd}
+              onPointerEnter={(e) => menuHover.moveToRow(e.currentTarget)}
+              className="relative z-10 flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)]"
+            >
+              <FileText className="h-3.5 w-3.5 text-[var(--ink2)]" />
+              <span>Markdown (.md)</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

@@ -6,6 +6,7 @@ import {
   formatLocalDateInput,
   getDefaultScheduleInputs,
 } from '@/lib/calendar';
+import { useExitController } from '@/lib/use-motion';
 import { Calendar, Mail, X } from 'lucide-react';
 
 const DURATION_OPTIONS = [
@@ -28,14 +29,17 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
   const [rawEmails, setRawEmails] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const { backdropRef, panelRef, requestClose } = useExitController(onClose, {
+    preset: 'modal',
+  });
 
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.key === 'Escape' && !isSubmitting) onClose();
+      if (e.key === 'Escape' && !isSubmitting) requestClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, isSubmitting]);
+  }, [requestClose, isSubmitting]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -104,7 +108,7 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
         invitedCount: inviteError ? 0 : emails.length,
         inviteError,
       });
-      onClose();
+      requestClose();
     } catch (err) {
       setErrorMessage(normalizeApiError(err, 'Could not schedule meeting. Please try again.').message);
     } finally {
@@ -114,12 +118,14 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
 
   return (
     <div
+      ref={backdropRef}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isSubmitting) onClose();
+        if (e.target === e.currentTarget && !isSubmitting) requestClose();
       }}
     >
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="schedule-dialog-title"
@@ -136,7 +142,7 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={isSubmitting}
             aria-label="Close schedule dialog"
             className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center text-[var(--ink2)] hover:text-[var(--ink)] disabled:opacity-40"
@@ -298,7 +304,7 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
           <div className="flex items-center justify-end gap-2 border-t border-[var(--rule)] pt-4">
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={isSubmitting}
               className="btn-hanko h-11 cursor-pointer border border-[var(--rule-strong)] bg-transparent px-4 font-ui text-sm font-medium text-[var(--ink)] hover:bg-[var(--s1)] disabled:opacity-40"
             >

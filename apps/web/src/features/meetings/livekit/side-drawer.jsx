@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   useConnectionQualityIndicator,
   useParticipants,
@@ -25,6 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
+import { DURATION, EASE, MOTION_QUERIES, clearMotionProps, gsap } from '@/lib/motion';
+import { useMagneticListHover, usePresence } from '@/lib/use-motion';
 import {
   getParticipantInitials,
   getParticipantTone,
@@ -54,9 +56,15 @@ function ParticipantRow({
   onToggleNoteEditor,
   onMuteParticipant,
   onRequestRemoveParticipant,
+  onHoverRow,
 }) {
   const { quality } = useConnectionQualityIndicator({ participant });
   const menuRef = useRef(null);
+  const actionMenuHover = useMagneticListHover({ duration: 0.15 });
+  const { isMounted: isMenuMounted, panelRef: menuPanelRef } = usePresence(
+    isMenuOpen,
+    { preset: 'popoverDown', onExited: actionMenuHover.hide }
+  );
 
   useEffect(() => {
     if (!isMenuOpen) return undefined;
@@ -86,7 +94,12 @@ function ParticipantRow({
   const canModerate = isHost && !participant.isLocal && role !== 'host';
 
   return (
-    <div className="flex items-center justify-between gap-2 py-2.5">
+    <div
+      onPointerEnter={(e) => onHoverRow?.(e.currentTarget)}
+      className={`relative flex items-center justify-between gap-2 py-2.5 ${
+        isMenuOpen ? 'z-20' : 'z-10'
+      }`}
+    >
       <div className="flex min-w-0 items-center gap-2.5">
         <div
           style={
@@ -162,85 +175,103 @@ function ParticipantRow({
             <MoreHorizontal className="h-4 w-4" />
           </button>
 
-          {isMenuOpen && (
+          {isMenuMounted && (
             <div
+              ref={menuPanelRef}
               role="menu"
-              className="absolute right-0 top-full z-30 mt-1 w-44 border border-[var(--rule-strong)] bg-[var(--bg)] py-1 shadow-lg"
+              className="absolute right-0 top-full z-30 mt-1 w-44 origin-top-right border border-[var(--rule-strong)] bg-[var(--bg)] py-1 shadow-lg"
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onTogglePin(participant.identity);
-                  onCloseMenu();
-                }}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
-              >
-                {isPinned ? (
-                  <>
-                    <PinOff className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                    <span>Unpin from stage</span>
-                  </>
-                ) : (
-                  <>
-                    <Pin className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                    <span>Pin to stage</span>
-                  </>
-                )}
-              </button>
+              <div onPointerLeave={actionMenuHover.hide} className="relative">
+                <div
+                  ref={actionMenuHover.highlightRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-[var(--s1)] opacity-0"
+                />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onPointerEnter={(e) => actionMenuHover.moveToRow(e.currentTarget)}
+                  onClick={() => {
+                    onTogglePin(participant.identity);
+                    onCloseMenu();
+                  }}
+                  className="relative z-10 flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors"
+                >
+                  {isPinned ? (
+                    <>
+                      <PinOff className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                      <span>Unpin from stage</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pin className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                      <span>Pin to stage</span>
+                    </>
+                  )}
+                </button>
 
-              {canModerate && (
-                <>
-                  {showNoteEditorToggle && (
+                {canModerate && (
+                  <>
+                    {showNoteEditorToggle && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isUpdatingNoteEditor}
+                        onPointerEnter={(e) =>
+                          actionMenuHover.moveToRow(e.currentTarget)
+                        }
+                        onClick={() => {
+                          onToggleNoteEditor?.(participant.identity, !isNoteEditor);
+                          onCloseMenu();
+                        }}
+                        className="relative z-10 flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Pencil className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                        <span>
+                          {isNoteEditor ? 'Revoke notes edit' : 'Allow notes edit'}
+                        </span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       role="menuitem"
-                      disabled={isUpdatingNoteEditor}
+                      disabled={!participant.isMicrophoneEnabled || isMuting}
+                      onPointerEnter={(e) =>
+                        actionMenuHover.moveToRow(e.currentTarget)
+                      }
                       onClick={() => {
-                        onToggleNoteEditor?.(participant.identity, !isNoteEditor);
+                        onMuteParticipant?.(participant);
                         onCloseMenu();
                       }}
-                      className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="relative z-10 flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      <Pencil className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                      <MicOff className="h-3.5 w-3.5 text-[var(--ink2)]" />
                       <span>
-                        {isNoteEditor ? 'Revoke notes edit' : 'Allow notes edit'}
+                        {participant.isMicrophoneEnabled ? 'Mute mic' : 'Already muted'}
                       </span>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={!participant.isMicrophoneEnabled || isMuting}
-                    onClick={() => {
-                      onMuteParticipant?.(participant);
-                      onCloseMenu();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <MicOff className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                    <span>
-                      {participant.isMicrophoneEnabled ? 'Mute mic' : 'Already muted'}
-                    </span>
-                  </button>
+                    <div className="relative z-10 my-1 border-t border-[var(--rule)]" />
 
-                  <div className="my-1 border-t border-[var(--rule)]" />
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onRequestRemoveParticipant?.(participant);
-                      onCloseMenu();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--red-text)] transition-colors hover:bg-[var(--s1)]"
-                  >
-                    <UserX className="h-3.5 w-3.5" />
-                    <span>Remove</span>
-                  </button>
-                </>
-              )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onPointerEnter={(e) =>
+                        actionMenuHover.moveToRow(e.currentTarget)
+                      }
+                      onClick={() => {
+                        onRequestRemoveParticipant?.(participant);
+                        onCloseMenu();
+                      }}
+                      className="relative z-10 flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--red-text)] transition-colors"
+                    >
+                      <UserX className="h-3.5 w-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -276,6 +307,8 @@ function PeoplePanel({
 }) {
   const participants = useParticipants();
   const [openMenuId, setOpenMenuId] = useState(null);
+  const pendingHover = useMagneticListHover({ duration: 0.18 });
+  const rosterHover = useMagneticListHover({ duration: 0.18 });
 
   const sorted = useMemo(() => {
     return [...participants].sort((a, b) => {
@@ -342,38 +375,49 @@ function PeoplePanel({
           <div className="mb-1.5 text-xs text-[var(--ink2)] tabular-nums">
             Waiting to join &middot; {pendingJoinRequests.length}
           </div>
-          <div className="divide-y divide-[var(--rule)]">
-            {pendingJoinRequests.map((req) => {
-              const isBusy = Boolean(decidingRequestIds?.has(req.user_id));
-              return (
-                <div
-                  key={req.user_id}
-                  className="flex items-center justify-between gap-2 py-2"
-                >
-                  <span className="truncate text-xs font-medium text-[var(--ink)]">
-                    {req.display_name || 'Attendee'}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onDecideJoinRequest?.(req.user_id, 'deny')}
-                      className="cursor-pointer px-2 py-1 text-xs text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)] disabled:opacity-40"
-                    >
-                      Deny
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => onDecideJoinRequest?.(req.user_id, 'approve')}
-                      className="cursor-pointer bg-[var(--ink)] px-2.5 py-1 text-xs font-medium text-[var(--bg)] transition-opacity hover:opacity-90 disabled:opacity-40"
-                    >
-                      Admit
-                    </button>
+          <div
+            onPointerLeave={pendingHover.hide}
+            className="relative -mx-2 px-2"
+          >
+            <div
+              ref={pendingHover.highlightRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-[color-mix(in_srgb,var(--s1)_68%,transparent)] opacity-0"
+            />
+            <div className="divide-y divide-[var(--rule)]">
+              {pendingJoinRequests.map((req) => {
+                const isBusy = Boolean(decidingRequestIds?.has(req.user_id));
+                return (
+                  <div
+                    key={req.user_id}
+                    onPointerEnter={(e) => pendingHover.moveToRow(e.currentTarget)}
+                    className="relative z-10 flex items-center justify-between gap-2 py-2"
+                  >
+                    <span className="truncate text-xs font-medium text-[var(--ink)]">
+                      {req.display_name || 'Attendee'}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onDecideJoinRequest?.(req.user_id, 'deny')}
+                        className="cursor-pointer px-2 py-1 text-xs text-[var(--ink2)] transition-colors hover:bg-[var(--s1)] hover:text-[var(--ink)] disabled:opacity-40"
+                      >
+                        Deny
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onDecideJoinRequest?.(req.user_id, 'approve')}
+                        className="cursor-pointer bg-[var(--ink)] px-2.5 py-1 text-xs font-medium text-[var(--bg)] transition-opacity hover:opacity-90 disabled:opacity-40"
+                      >
+                        Admit
+                      </button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -401,29 +445,42 @@ function PeoplePanel({
         </button>
       </div>
 
-      <div className="flex-1 divide-y divide-[var(--rule)] overflow-y-auto">
-        {sorted.map((participant) => (
-          <ParticipantRow
-            key={participant.identity}
-            participant={participant}
-            hostId={hostId}
-            isHost={isHost}
-            isPinned={pinnedIdentity === participant.identity}
-            isMuting={Boolean(mutingIds?.has(participant.identity))}
-            showNoteEditorToggle={notesMode === 'host_only'}
-            isNoteEditor={noteEditors.includes(participant.identity)}
-            isUpdatingNoteEditor={Boolean(updatingNoteEditorIds?.has(participant.identity))}
-            isMenuOpen={openMenuId === participant.identity}
-            onToggleMenu={(id) =>
-              setOpenMenuId((prev) => (prev === id ? null : id))
-            }
-            onCloseMenu={() => setOpenMenuId(null)}
-            onTogglePin={onTogglePin}
-            onToggleNoteEditor={onToggleNoteEditor}
-            onMuteParticipant={onMuteParticipant}
-            onRequestRemoveParticipant={onRequestRemoveParticipant}
+      <div
+        onPointerLeave={rosterHover.hide}
+        className="-mx-2 flex-1 overflow-y-auto"
+      >
+        <div className="relative px-2">
+          <div
+            ref={rosterHover.highlightRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-[color-mix(in_srgb,var(--s1)_68%,transparent)] opacity-0"
           />
-        ))}
+          <div className="divide-y divide-[var(--rule)]">
+            {sorted.map((participant) => (
+              <ParticipantRow
+                key={participant.identity}
+                participant={participant}
+                hostId={hostId}
+                isHost={isHost}
+                isPinned={pinnedIdentity === participant.identity}
+                isMuting={Boolean(mutingIds?.has(participant.identity))}
+                showNoteEditorToggle={notesMode === 'host_only'}
+                isNoteEditor={noteEditors.includes(participant.identity)}
+                isUpdatingNoteEditor={Boolean(updatingNoteEditorIds?.has(participant.identity))}
+                isMenuOpen={openMenuId === participant.identity}
+                onToggleMenu={(id) =>
+                  setOpenMenuId((prev) => (prev === id ? null : id))
+                }
+                onCloseMenu={() => setOpenMenuId(null)}
+                onTogglePin={onTogglePin}
+                onToggleNoteEditor={onToggleNoteEditor}
+                onMuteParticipant={onMuteParticipant}
+                onRequestRemoveParticipant={onRequestRemoveParticipant}
+                onHoverRow={rosterHover.moveToRow}
+              />
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -443,6 +500,11 @@ function NotesHostControls({
   const [query, setQuery] = useState('');
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const pickerRef = useRef(null);
+  const pickerHover = useMagneticListHover({ duration: 0.15 });
+  const { isMounted: isPickerMounted, panelRef: pickerPanelRef } = usePresence(
+    isPickerOpen,
+    { preset: 'popoverDown', onExited: pickerHover.hide }
+  );
 
   useEffect(() => {
     if (!isPickerOpen) return undefined;
@@ -580,11 +642,12 @@ function NotesHostControls({
               )}
             </div>
 
-            {isPickerOpen && (
+            {isPickerMounted && (
               <div
+                ref={pickerPanelRef}
                 role="listbox"
                 aria-label="Participants"
-                className="absolute left-0 right-0 top-full z-30 mt-1 max-h-44 divide-y divide-[var(--rule)] overflow-y-auto border border-[var(--rule-strong)] bg-[var(--bg)] shadow-lg"
+                className="absolute left-0 right-0 top-full z-30 mt-1 max-h-44 origin-top overflow-y-auto border border-[var(--rule-strong)] bg-[var(--bg)] shadow-lg"
               >
                 {attendees.length === 0 ? (
                   <p className="px-3 py-2.5 text-[11px] text-[var(--ink2)]">
@@ -597,29 +660,41 @@ function NotesHostControls({
                       : 'Everyone in the call can already edit.'}
                   </p>
                 ) : (
-                  filteredCandidates.map((p) => {
-                    const name = p.name || p.identity || 'Participant';
-                    const busy = Boolean(updatingNoteEditorIds?.has(p.identity));
-                    return (
-                      <button
-                        key={p.identity}
-                        type="button"
-                        role="option"
-                        disabled={busy}
-                        onClick={() => {
-                          onToggleNoteEditor?.(p.identity, true);
-                          setQuery('');
-                          setIsPickerOpen(false);
-                        }}
-                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:opacity-40"
-                      >
-                        <span className="truncate">{name}</span>
-                        <span className="shrink-0 text-[11px] text-[var(--ink2)]">
-                          Add
-                        </span>
-                      </button>
-                    );
-                  })
+                  <div onPointerLeave={pickerHover.hide} className="relative">
+                    <div
+                      ref={pickerHover.highlightRef}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-[var(--s1)] opacity-0"
+                    />
+                    <div className="divide-y divide-[var(--rule)]">
+                      {filteredCandidates.map((p) => {
+                        const name = p.name || p.identity || 'Participant';
+                        const busy = Boolean(updatingNoteEditorIds?.has(p.identity));
+                        return (
+                          <button
+                            key={p.identity}
+                            type="button"
+                            role="option"
+                            disabled={busy}
+                            onPointerEnter={(e) =>
+                              pickerHover.moveToRow(e.currentTarget)
+                            }
+                            onClick={() => {
+                              onToggleNoteEditor?.(p.identity, true);
+                              setQuery('');
+                              setIsPickerOpen(false);
+                            }}
+                            className="relative z-10 flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors disabled:opacity-40"
+                          >
+                            <span className="truncate">{name}</span>
+                            <span className="shrink-0 text-[11px] text-[var(--ink2)]">
+                              Add
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -845,7 +920,173 @@ export function SideDrawer({
     return null;
   });
   const [isResizing, setIsResizing] = useState(false);
+  const [renderedTab, setRenderedTab] = useState(activeTab);
   const resizeOriginRef = useRef({ startX: 0, startWidth: 384 });
+  const innerRef = useRef(null);
+  const tabBodyRef = useRef(null);
+  const prevTabRef = useRef(activeTab);
+
+  useEffect(() => {
+    if (activeTab) {
+      setRenderedTab(activeTab);
+    }
+  }, [activeTab]);
+
+  const { isMounted, panelRef } = usePresence(Boolean(activeTab), {
+    enter({ panel, reduced, interrupted }) {
+      if (!panel) return null;
+      const inner = innerRef.current;
+
+      if (reduced) {
+        return gsap.fromTo(
+          panel,
+          { opacity: 0 },
+          {
+            opacity: 1,
+            duration: DURATION.reduced,
+            ease: EASE.ink,
+            onComplete: () => clearMotionProps(panel, 'opacity'),
+          }
+        );
+      }
+
+      const isDesktop =
+        typeof window !== 'undefined' &&
+        window.matchMedia(MOTION_QUERIES.desktop).matches;
+
+      if (!isDesktop) {
+        const toVars = {
+          xPercent: 0,
+          opacity: 1,
+          duration: 0.28,
+          ease: EASE.shoji,
+          onComplete: () => clearMotionProps(panel, 'transform,opacity'),
+        };
+        return interrupted
+          ? gsap.to(panel, toVars)
+          : gsap.fromTo(panel, { xPercent: 100, opacity: 0.94 }, toVars);
+      }
+
+      const targetWidth =
+        inner?.offsetWidth || (window.innerWidth >= 1024 ? 384 : 320);
+
+      gsap.set(panel, { overflow: 'hidden' });
+      if (!interrupted) {
+        gsap.set(panel, { width: 0 });
+        if (inner) gsap.set(inner, { opacity: 0.85 });
+      }
+
+      const tl = gsap.timeline({
+        onComplete: () => {
+          clearMotionProps(panel, 'width,overflow,transform,opacity');
+          if (inner) clearMotionProps(inner, 'transform,opacity');
+        },
+      });
+
+      tl.to(
+        panel,
+        {
+          width: targetWidth,
+          duration: 0.28,
+          ease: EASE.shoji,
+        },
+        0
+      );
+
+      if (inner) {
+        tl.to(
+          inner,
+          {
+            opacity: 1,
+            duration: 0.22,
+            ease: EASE.ink,
+          },
+          0
+        );
+      }
+
+      return tl;
+    },
+    exit({ panel, reduced }) {
+      if (!panel) return null;
+      const inner = innerRef.current;
+
+      if (reduced) {
+        return gsap.to(panel, {
+          opacity: 0,
+          duration: DURATION.exitFast,
+          ease: EASE.ink,
+        });
+      }
+
+      const isDesktop =
+        typeof window !== 'undefined' &&
+        window.matchMedia(MOTION_QUERIES.desktop).matches;
+
+      if (!isDesktop) {
+        return gsap.to(panel, {
+          xPercent: 100,
+          opacity: 0.94,
+          duration: 0.22,
+          ease: EASE.shoji,
+        });
+      }
+
+      const currentWidth = panel.getBoundingClientRect().width;
+      gsap.set(panel, { width: currentWidth, overflow: 'hidden' });
+
+      const tl = gsap.timeline();
+      tl.to(
+        panel,
+        {
+          width: 0,
+          duration: 0.24,
+          ease: EASE.shoji,
+        },
+        0
+      );
+
+      if (inner) {
+        tl.to(
+          inner,
+          {
+            opacity: 0.65,
+            duration: 0.2,
+            ease: EASE.ink,
+          },
+          0.02
+        );
+      }
+
+      return tl;
+    },
+    onExited: () => {
+      setRenderedTab(null);
+      prevTabRef.current = null;
+    },
+  });
+
+  // Quiet 140ms opacity crossfade only when switching tabs inside an already-open drawer
+  useLayoutEffect(() => {
+    const prev = prevTabRef.current;
+    prevTabRef.current = renderedTab;
+    if (!prev || !renderedTab || prev === renderedTab || !tabBodyRef.current) {
+      return undefined;
+    }
+    const el = tabBodyRef.current;
+    gsap.killTweensOf(el);
+    const tween = gsap.fromTo(
+      el,
+      { opacity: 0 },
+      {
+        opacity: 1,
+        duration: DURATION.reduced,
+        ease: EASE.ink,
+        clearProps: 'opacity',
+      }
+    );
+    return () => tween.kill();
+  }, [renderedTab]);
 
   useEffect(() => {
     if (!activeTab || disableEscape) return undefined;
@@ -856,13 +1097,16 @@ export function SideDrawer({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [activeTab, disableEscape, onClose]);
 
-  if (!activeTab) return null;
+  if (!isMounted) return null;
 
-  const isNotesResizable = activeTab === 'minutes';
+  const currentTab = activeTab || renderedTab;
+  if (!currentTab) return null;
+
+  const isNotesResizable = currentTab === 'minutes';
 
   const handleResizePointerDown = (e) => {
     if (e.button !== 0) return;
-    const aside = e.currentTarget.parentElement;
+    const aside = panelRef.current;
     const currentWidth = aside ? aside.getBoundingClientRect().width : 384;
     resizeOriginRef.current = { startX: e.clientX, startWidth: currentWidth };
     setIsResizing(true);
@@ -908,40 +1152,48 @@ export function SideDrawer({
   ];
   const activeTabIndex = Math.max(
     0,
-    tabs.findIndex((t) => t.id === activeTab)
+    tabs.findIndex((t) => t.id === currentTab)
   );
+
+  const desktopWidthClass =
+    isNotesResizable && notesWidth
+      ? 'md:w-[var(--kizuna-notes-w)]'
+      : 'md:w-80 lg:w-96';
 
   return (
     <aside
+      ref={panelRef}
       aria-label="Meeting side panel"
       style={
         isNotesResizable && notesWidth
           ? { '--kizuna-notes-w': `${notesWidth}px` }
           : undefined
       }
-      className={`kizuna-drawer fixed inset-0 z-40 flex h-dvh flex-col bg-[var(--bg)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:relative md:inset-auto md:z-auto md:h-auto md:shrink-0 md:border-l md:border-[var(--rule)] md:pt-0 md:pb-0 ${
-        isNotesResizable && notesWidth
-          ? 'md:w-[var(--kizuna-notes-w)]'
-          : 'md:w-80 lg:w-96'
-      } ${isResizing ? 'select-none' : ''}`}
+      className={`fixed inset-0 z-40 flex h-dvh flex-col bg-[var(--bg)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:relative md:inset-auto md:z-auto md:h-auto md:shrink-0 md:items-start md:pt-0 md:pb-0 ${desktopWidthClass} ${
+        isResizing ? 'select-none' : ''
+      }`}
     >
-      {isNotesResizable && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize notes panel"
-          title="Drag to resize (double-click to reset)"
-          onPointerDown={handleResizePointerDown}
-          onPointerMove={handleResizePointerMove}
-          onPointerUp={handleResizePointerUp}
-          onPointerCancel={handleResizePointerUp}
-          onDoubleClick={handleResetWidth}
-          className={`hidden md:block absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize transition-colors ${
-            isResizing ? 'bg-[var(--rule-strong)]/50' : 'hover:bg-[var(--rule-strong)]/35'
-          }`}
-        />
-      )}
-      <div className="flex items-center justify-between border-b border-[var(--rule)]">
+      <div
+        ref={innerRef}
+        className={`relative flex min-h-0 w-full flex-1 flex-col bg-[var(--bg)] md:h-full md:shrink-0 md:border-l md:border-[var(--rule)] ${desktopWidthClass}`}
+      >
+        {isNotesResizable && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize notes panel"
+            title="Drag to resize (double-click to reset)"
+            onPointerDown={handleResizePointerDown}
+            onPointerMove={handleResizePointerMove}
+            onPointerUp={handleResizePointerUp}
+            onPointerCancel={handleResizePointerUp}
+            onDoubleClick={handleResetWidth}
+            className={`hidden md:block absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize transition-colors ${
+              isResizing ? 'bg-[var(--rule-strong)]/50' : 'hover:bg-[var(--rule-strong)]/35'
+            }`}
+          />
+        )}
+        <div className="flex items-center justify-between border-b border-[var(--rule)]">
         {/* Desktop: single clean panel title (tabs live in the bottom dock) */}
         <h2 className="hidden px-4 py-3 font-ui text-sm font-medium text-[var(--ink)] md:block">
           {tabs[activeTabIndex]?.label}
@@ -959,14 +1211,14 @@ export function SideDrawer({
               type="button"
               onClick={() => onSelectTab(id)}
               className={`flex min-h-[48px] cursor-pointer items-center justify-center gap-1.5 py-3.5 text-sm font-medium transition-colors ${
-                activeTab === id
+                currentTab === id
                   ? 'text-[var(--ink)]'
                   : 'text-[var(--ink2)] hover:text-[var(--ink)]'
               }`}
             >
               <Icon className="h-4 w-4" />
               <span>{label}</span>
-              {badge > 0 && activeTab !== id && (
+              {badge > 0 && currentTab !== id && (
                 <span className="bg-[var(--red)] px-1 text-[10px] font-bold tabular-nums text-white">
                   {badge > 99 ? '99+' : badge}
                 </span>
@@ -994,90 +1246,93 @@ export function SideDrawer({
         </button>
       </div>
 
-      {activeTab === 'people' && (
-        <PeoplePanel
-          hostId={hostId}
-          isHost={isHost}
-          pinnedIdentity={pinnedIdentity}
-          onTogglePin={onTogglePin}
-          onCopyInviteLink={onCopyInviteLink}
-          copiedLink={copiedLink}
-          allowScreenShare={allowScreenShare}
-          isUpdatingScreenShare={isUpdatingScreenShare}
-          accessMode={accessMode}
-          isUpdatingAccessMode={isUpdatingAccessMode}
-          notesMode={notesMode}
-          noteEditors={noteEditors}
-          updatingNoteEditorIds={updatingNoteEditorIds}
-          pendingJoinRequests={pendingJoinRequests}
-          decidingRequestIds={decidingRequestIds}
-          hostActionError={hostActionError}
-          mutingIds={mutingIds}
-          onToggleScreenSharePolicy={onToggleScreenSharePolicy}
-          onToggleAccessMode={onToggleAccessMode}
-          onToggleNoteEditor={onToggleNoteEditor}
-          onDecideJoinRequest={onDecideJoinRequest}
-          onMuteParticipant={onMuteParticipant}
-          onRequestRemoveParticipant={onRequestRemoveParticipant}
-        />
-      )}
+      <div ref={tabBodyRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {currentTab === 'people' && (
+          <PeoplePanel
+            hostId={hostId}
+            isHost={isHost}
+            pinnedIdentity={pinnedIdentity}
+            onTogglePin={onTogglePin}
+            onCopyInviteLink={onCopyInviteLink}
+            copiedLink={copiedLink}
+            allowScreenShare={allowScreenShare}
+            isUpdatingScreenShare={isUpdatingScreenShare}
+            accessMode={accessMode}
+            isUpdatingAccessMode={isUpdatingAccessMode}
+            notesMode={notesMode}
+            noteEditors={noteEditors}
+            updatingNoteEditorIds={updatingNoteEditorIds}
+            pendingJoinRequests={pendingJoinRequests}
+            decidingRequestIds={decidingRequestIds}
+            hostActionError={hostActionError}
+            mutingIds={mutingIds}
+            onToggleScreenSharePolicy={onToggleScreenSharePolicy}
+            onToggleAccessMode={onToggleAccessMode}
+            onToggleNoteEditor={onToggleNoteEditor}
+            onDecideJoinRequest={onDecideJoinRequest}
+            onMuteParticipant={onMuteParticipant}
+            onRequestRemoveParticipant={onRequestRemoveParticipant}
+          />
+        )}
 
-      {activeTab === 'chat' && (
-        <ChatPanel
-          chat={chat}
-          currentUserId={currentUserId}
-          draft={chatDraft}
-          onDraftChange={onChatDraftChange}
-        />
-      )}
+        {currentTab === 'chat' && (
+          <ChatPanel
+            chat={chat}
+            currentUserId={currentUserId}
+            draft={chatDraft}
+            onDraftChange={onChatDraftChange}
+          />
+        )}
 
-      {activeTab === 'minutes' && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {isHost && (
-            <NotesHostControls
-              hostId={hostId}
-              notesMode={notesMode}
-              isUpdatingNotesMode={isUpdatingNotesMode}
-              noteEditors={noteEditors}
-              updatingNoteEditorIds={updatingNoteEditorIds}
-              hostActionError={hostActionError}
-              onUpdateNotesMode={onUpdateNotesMode}
-              onToggleNoteEditor={onToggleNoteEditor}
-            />
-          )}
-
-          {notesMode === 'off' ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-              <p className="font-ui text-sm font-medium text-[var(--ink)]">
-                Notes are turned off
-              </p>
-              <p className="font-ui text-xs leading-relaxed text-[var(--ink2)]">
-                Switch editing to Host or All above to resume. Previous notes stay saved.
-              </p>
-            </div>
-          ) : (
-            <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center">
-                  <EnsoLoader size="sm" label="Loading editor..." />
-                </div>
-              }
-            >
-              <CollaborativeNotesEditor
-                ydoc={notes.ydoc}
-                provider={notes.provider}
-                canEdit={notes.canEdit}
-                isLoaded={notes.isLoaded}
-                saveState={notes.saveState}
-                collaboratorCount={notes.collaboratorCount}
-                cursorUser={notes.cursorUser}
-                roomName={roomName}
-                registerMarkdownSerializer={notes.registerMarkdownSerializer}
+        {currentTab === 'minutes' && (
+          <div className="flex min-h-0 flex-1 flex-col">
+            {isHost && (
+              <NotesHostControls
+                hostId={hostId}
+                notesMode={notesMode}
+                isUpdatingNotesMode={isUpdatingNotesMode}
+                noteEditors={noteEditors}
+                updatingNoteEditorIds={updatingNoteEditorIds}
+                hostActionError={hostActionError}
+                onUpdateNotesMode={onUpdateNotesMode}
+                onToggleNoteEditor={onToggleNoteEditor}
               />
-            </Suspense>
-          )}
-        </div>
-      )}
+            )}
+
+            {notesMode === 'off' ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+                <p className="font-ui text-sm font-medium text-[var(--ink)]">
+                  Notes are turned off
+                </p>
+                <p className="font-ui text-xs leading-relaxed text-[var(--ink2)]">
+                  Switch editing to Host or All above to resume. Previous notes stay saved.
+                </p>
+              </div>
+            ) : (
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center">
+                    <EnsoLoader size="sm" label="Loading editor..." />
+                  </div>
+                }
+              >
+                <CollaborativeNotesEditor
+                  ydoc={notes.ydoc}
+                  provider={notes.provider}
+                  canEdit={notes.canEdit}
+                  isLoaded={notes.isLoaded}
+                  saveState={notes.saveState}
+                  collaboratorCount={notes.collaboratorCount}
+                  cursorUser={notes.cursorUser}
+                  roomName={roomName}
+                  registerMarkdownSerializer={notes.registerMarkdownSerializer}
+                />
+              </Suspense>
+            )}
+          </div>
+        )}
+      </div>
+      </div>
     </aside>
   );
 }

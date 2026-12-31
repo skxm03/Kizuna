@@ -18,6 +18,13 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
+          gsap: [
+            'gsap',
+            'gsap/Flip',
+            'gsap/CustomEase',
+            'gsap/DrawSVGPlugin',
+            '@gsap/react',
+          ],
           livekit: ['livekit-client', '@livekit/components-react'],
           'notes-editor': [
             'yjs',

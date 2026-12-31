@@ -1,81 +1,166 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { DURATION, EASE, gsap, prefersReducedMotion } from '@/lib/motion';
 
-const EXIT_DURATION_MS = 280;
+const CLIP_CLOSED = 'inset(-6px 0 -6px 100%)';
+const CLIP_OPEN = 'inset(-6px -2px -6px -4px)';
 
 /**
  * Makimono-inspired horizontal scroll toast anchored bottom-right.
- * Unfurls smoothly from the right roller via GPU-composited clip-path + transform,
- * pauses auto-dismiss on hover/focus, and rolls back cleanly on exit.
+ * Driven by a single interruptible GSAP timeline: unfurls smoothly from the right
+ * roller via GPU-composited clip-path + transform, drains the hairline progress bar,
+ * pauses natively on hover/focus via tl.pause()/tl.resume(), and rolls cleanly back
+ * into the roller on timeout or manual dismiss.
  */
 export function ScrollToast({ toast, onDismiss }) {
   const [rendered, setRendered] = useState(toast);
-  const [state, setState] = useState(toast ? 'open' : 'closed');
-  const [paused, setPaused] = useState(false);
+  const toastElRef = useRef(null);
+  const progressRef = useRef(null);
+  const tlRef = useRef(null);
+  const closingRef = useRef(false);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
 
-  const dismissTimerRef = useRef(null);
-  const exitTimerRef = useRef(null);
-  const remainingRef = useRef(0);
-  const startedAtRef = useRef(0);
+  const runCloseAnimation = useCallback((notifyParent) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
 
-  const clearTimers = useCallback(() => {
-    if (dismissTimerRef.current) {
-      clearTimeout(dismissTimerRef.current);
-      dismissTimerRef.current = null;
+    tlRef.current?.kill();
+    tlRef.current = null;
+
+    const el = toastElRef.current;
+    const finish = () => {
+      closingRef.current = false;
+      setRendered(null);
+      if (notifyParent) onDismissRef.current?.();
+    };
+
+    if (!el) {
+      finish();
+      return;
     }
-    if (exitTimerRef.current) {
-      clearTimeout(exitTimerRef.current);
-      exitTimerRef.current = null;
-    }
+
+    const reduced = prefersReducedMotion();
+    tlRef.current = gsap.to(
+      el,
+      reduced
+        ? {
+            opacity: 0,
+            duration: DURATION.exitFast,
+            ease: EASE.ink,
+            onComplete: finish,
+          }
+        : {
+            opacity: 0.15,
+            clipPath: CLIP_CLOSED,
+            x: 14,
+            duration: 0.21,
+            ease: EASE.ink,
+            onComplete: finish,
+          }
+    );
   }, []);
 
-  const triggerClose = useCallback(() => {
-    clearTimers();
-    setState('closing');
-    exitTimerRef.current = setTimeout(() => {
-      setRendered(null);
-      setState('closed');
-      onDismiss?.();
-    }, EXIT_DURATION_MS);
-  }, [clearTimers, onDismiss]);
-
-  // Sync incoming toast changes cleanly (handles rapid replacement without stacking timers).
+  // Sync incoming toast changes cleanly (handles rapid replacement or external clearing)
   useEffect(() => {
-    clearTimers();
     if (!toast) {
-      if (rendered) {
-        setState('closing');
-        exitTimerRef.current = setTimeout(() => {
-          setRendered(null);
-          setState('closed');
-        }, EXIT_DURATION_MS);
+      if (rendered && !closingRef.current) {
+        runCloseAnimation(false);
       }
       return;
     }
 
-    const duration = toast.duration ?? (toast.tone === 'warn' || toast.tone === 'err' ? 7000 : 5000);
-    remainingRef.current = duration;
-    setPaused(false);
+    closingRef.current = false;
+    const duration =
+      toast.duration ?? (toast.tone === 'warn' || toast.tone === 'err' ? 7000 : 5000);
     setRendered({ ...toast, duration });
-    setState('open');
-  }, [toast, clearTimers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [toast, runCloseAnimation]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Auto-dismiss timer with hover/focus pause.
-  useEffect(() => {
-    if (!rendered || state !== 'open' || paused) return;
+  // Master Makimono timeline: Unfurl -> Drain hairline -> Fold back
+  useLayoutEffect(() => {
+    if (!rendered || !toastElRef.current) return undefined;
 
-    startedAtRef.current = Date.now();
-    dismissTimerRef.current = setTimeout(triggerClose, Math.max(0, remainingRef.current));
+    tlRef.current?.kill();
+    closingRef.current = false;
+
+    const el = toastElRef.current;
+    const bar = progressRef.current;
+    const reduced = prefersReducedMotion();
+    const holdSec = Math.max(0.4, (rendered.duration || 5000) / 1000);
+
+    const tl = gsap.timeline({
+      onComplete: () => {
+        closingRef.current = false;
+        setRendered(null);
+        onDismissRef.current?.();
+      },
+    });
+    tlRef.current = tl;
+
+    if (bar) {
+      gsap.set(bar, { scaleX: 1, transformOrigin: 'left center' });
+    }
+
+    // 1. Unfurl
+    if (reduced) {
+      tl.fromTo(
+        el,
+        { opacity: 0, clipPath: 'none', x: 0 },
+        { opacity: 1, duration: DURATION.reduced, ease: EASE.ink }
+      );
+    } else {
+      tl.fromTo(
+        el,
+        { opacity: 0.35, clipPath: CLIP_CLOSED, x: 14 },
+        {
+          opacity: 1,
+          clipPath: CLIP_OPEN,
+          x: 0,
+          duration: DURATION.scroll,
+          ease: EASE.ink,
+        }
+      );
+    }
+
+    // 2. Hold while bottom progress hairline drains smoothly
+    if (bar) {
+      tl.to(bar, { scaleX: 0, duration: holdSec, ease: EASE.linear });
+    } else {
+      tl.to({}, { duration: holdSec });
+    }
+
+    // 3. Fold back into the right roller
+    tl.add(() => {
+      closingRef.current = true;
+    });
+
+    if (reduced) {
+      tl.to(el, { opacity: 0, duration: DURATION.exitFast, ease: EASE.fold });
+    } else {
+      tl.to(el, {
+        opacity: 0.15,
+        clipPath: CLIP_CLOSED,
+        x: 14,
+        duration: 0.21,
+        ease: EASE.fold,
+      });
+    }
 
     return () => {
-      if (dismissTimerRef.current) {
-        clearTimeout(dismissTimerRef.current);
-        dismissTimerRef.current = null;
+      tl.kill();
+      if (tlRef.current === tl) {
+        tlRef.current = null;
       }
     };
-  }, [rendered, state, paused, triggerClose]);
+  }, [rendered]);
 
-  useEffect(() => clearTimers, [clearTimers]);
+  // Ensure imperative close tweens are killed if the component unmounts mid-exit
+  useEffect(() => {
+    return () => {
+      tlRef.current?.kill();
+      tlRef.current = null;
+    };
+  }, []);
 
   if (!rendered) return null;
 
@@ -87,15 +172,15 @@ export function ScrollToast({ toast, onDismiss }) {
   const leadingEdgeTone = isAlert ? 'bg-[var(--red)]/75' : 'bg-[var(--ok)]/70';
 
   const handlePause = () => {
-    if (state !== 'open' || paused) return;
-    const elapsed = Date.now() - startedAtRef.current;
-    remainingRef.current = Math.max(400, remainingRef.current - elapsed);
-    setPaused(true);
+    if (!closingRef.current) {
+      tlRef.current?.pause();
+    }
   };
 
   const handleResume = () => {
-    if (state !== 'open' || !paused) return;
-    setPaused(false);
+    if (!closingRef.current) {
+      tlRef.current?.resume();
+    }
   };
 
   return (
@@ -104,18 +189,18 @@ export function ScrollToast({ toast, onDismiss }) {
       aria-live={isAlert ? 'assertive' : 'polite'}
     >
       <div
+        ref={toastElRef}
         key={rendered.id || rendered.text}
         role={isAlert ? 'alert' : 'status'}
-        data-state={state}
         onMouseEnter={handlePause}
         onMouseLeave={handleResume}
         onFocus={handlePause}
         onBlur={handleResume}
-        className="kizuna-scroll-toast pointer-events-auto relative flex items-stretch"
+        className="pointer-events-auto relative flex items-stretch will-change-transform"
       >
         {/* Unfurling scroll sheet tinted by status */}
         <div
-          className={`kizuna-scroll-sheet relative flex min-w-0 items-center gap-3 border-y border-l py-3.5 pr-3 pl-4 shadow-[0_12px_30px_-10px_rgba(26,23,21,0.28)] [html[data-theme=dark]_&]:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.62)] ${sheetTone}`}
+          className={`relative flex min-w-0 items-center gap-3 border-y border-l py-3.5 pr-3 pl-4 shadow-[0_12px_30px_-10px_rgba(26,23,21,0.28)] [html[data-theme=dark]_&]:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.62)] ${sheetTone}`}
         >
           {/* Leading left roller edge */}
           <span
@@ -129,7 +214,7 @@ export function ScrollToast({ toast, onDismiss }) {
 
           <button
             type="button"
-            onClick={triggerClose}
+            onClick={() => runCloseAnimation(true)}
             aria-label="Dismiss notification"
             className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center text-[var(--ink2)] transition-colors hover:text-[var(--ink)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus)]"
           >
@@ -138,12 +223,9 @@ export function ScrollToast({ toast, onDismiss }) {
 
           {/* 1.5px bottom progress hairline */}
           <span
+            ref={progressRef}
             aria-hidden="true"
-            className={`kizuna-scroll-progress pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] origin-left ${accentFill}`}
-            style={{
-              animationDuration: `${rendered.duration}ms`,
-              animationPlayState: paused || state === 'closing' ? 'paused' : 'running',
-            }}
+            className={`pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] origin-left ${accentFill}`}
           />
         </div>
 

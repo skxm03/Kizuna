@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiClient } from '@/lib/api-client';
 import { MAX_INVITE_BATCH, normalizeApiError, parseInviteEmails } from '@/lib/api-error';
+import { useExitController, useMagneticListHover } from '@/lib/use-motion';
 import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
 import { Copy, Mail, RefreshCw, Trash2, X } from 'lucide-react';
 
@@ -22,6 +23,10 @@ export function InviteDialog({ meeting, onClose }) {
   const [listError, setListError] = useState('');
   const [notice, setNotice] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const listHover = useMagneticListHover({ duration: 0.18 });
+  const { backdropRef, panelRef, requestClose } = useExitController(onClose, {
+    preset: 'modal',
+  });
 
   const loadInvitations = useCallback(
     async ({ signal, silent = false } = {}) => {
@@ -75,11 +80,11 @@ export function InviteDialog({ meeting, onClose }) {
 
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') requestClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [requestClose]);
 
   const handleSend = async (e) => {
     e.preventDefault();
@@ -159,12 +164,14 @@ export function InviteDialog({ meeting, onClose }) {
 
   return (
     <div
+      ref={backdropRef}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div
+        ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="invite-dialog-title"
@@ -181,7 +188,7 @@ export function InviteDialog({ meeting, onClose }) {
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="Close invite dialog"
             className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center text-[var(--ink2)] hover:text-[var(--ink)]"
           >
@@ -277,58 +284,72 @@ export function InviteDialog({ meeting, onClose }) {
             ) : invitations.length === 0 ? (
               <p className="py-4 text-xs text-[var(--ink2)]">No email invitations sent for this meeting yet.</p>
             ) : (
-              <div className="divide-y divide-[var(--rule)] border-t border-[var(--rule)]">
-                {invitations.map((inv) => {
-                  const badge = STATUS_LABELS[inv.status] || STATUS_LABELS.pending;
-                  const canResend = inv.status === 'pending' || inv.status === 'sent' || inv.status === 'failed';
-                  const canRevoke = inv.status !== 'accepted' && inv.status !== 'revoked';
-                  const isBusy = busyId === inv.id;
+              <div
+                onPointerLeave={listHover.hide}
+                className="relative border-t border-[var(--rule)]"
+              >
+                <div
+                  ref={listHover.highlightRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 -right-2 -left-2 z-0 bg-[color-mix(in_srgb,var(--s1)_68%,transparent)] opacity-0"
+                />
+                <div className="divide-y divide-[var(--rule)]">
+                  {invitations.map((inv) => {
+                    const badge = STATUS_LABELS[inv.status] || STATUS_LABELS.pending;
+                    const canResend = inv.status === 'pending' || inv.status === 'sent' || inv.status === 'failed';
+                    const canRevoke = inv.status !== 'accepted' && inv.status !== 'revoked';
+                    const isBusy = busyId === inv.id;
 
-                  return (
-                    <div key={inv.id} className="flex items-center justify-between gap-3 py-3">
-                      <div className="min-w-0">
-                        <div className="truncate font-ui text-sm text-[var(--ink)]">{inv.email}</div>
-                        <div className="mt-1 flex flex-wrap items-center gap-2">
-                          <span className={`inline-block border px-1.5 py-0.5 text-[11px] font-medium ${badge.className}`}>
-                            {badge.label}
-                          </span>
-                          {inv.last_error && (
-                            <span className="truncate text-[11px] text-[var(--red-text)]" title={inv.last_error}>
-                              {inv.last_error}
+                    return (
+                      <div
+                        key={inv.id}
+                        onPointerEnter={(e) => listHover.moveToRow(e.currentTarget)}
+                        className="relative z-10 flex items-center justify-between gap-3 py-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-ui text-sm text-[var(--ink)]">{inv.email}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <span className={`inline-block border px-1.5 py-0.5 text-[11px] font-medium ${badge.className}`}>
+                              {badge.label}
                             </span>
+                            {inv.last_error && (
+                              <span className="truncate text-[11px] text-[var(--red-text)]" title={inv.last_error}>
+                                {inv.last_error}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {canResend && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleResend(inv.id)}
+                              title="Resend invitation"
+                              className="flex h-8 cursor-pointer items-center gap-1 border border-[var(--rule)] px-2 text-xs text-[var(--ink)] hover:border-[var(--rule-strong)] disabled:opacity-40"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Resend</span>
+                            </button>
+                          )}
+                          {canRevoke && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleRevoke(inv.id)}
+                              title="Revoke invitation"
+                              aria-label={`Revoke invitation for ${inv.email}`}
+                              className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[var(--rule)] text-[var(--ink2)] hover:border-[var(--red)] hover:text-[var(--red-text)] disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           )}
                         </div>
                       </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {canResend && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleResend(inv.id)}
-                            title="Resend invitation"
-                            className="flex h-8 cursor-pointer items-center gap-1 border border-[var(--rule)] px-2 text-xs text-[var(--ink)] hover:border-[var(--rule-strong)] disabled:opacity-40"
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                            <span>Resend</span>
-                          </button>
-                        )}
-                        {canRevoke && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleRevoke(inv.id)}
-                            title="Revoke invitation"
-                            aria-label={`Revoke invitation for ${inv.email}`}
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center border border-[var(--rule)] text-[var(--ink2)] hover:border-[var(--red)] hover:text-[var(--red-text)] disabled:opacity-40"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

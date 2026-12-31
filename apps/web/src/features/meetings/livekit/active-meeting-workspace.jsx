@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   LiveKitRoom,
   RoomAudioRenderer,
@@ -19,6 +19,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
+import { DURATION, EASE, gsap, prefersReducedMotion } from '@/lib/motion';
+import { usePresence } from '@/lib/use-motion';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { AnimatedCheck, InkProgressBar } from '@/components/ui/enso-loader';
 import { VideoStage } from './video-stage';
@@ -252,9 +254,53 @@ function StatusBanners({
 }
 
 /**
+ * GPU-composited enter/exit wrapper for ephemeral in-call status toasts and approval cards.
+ */
+function AnimatedOverlayChip({ closing = false, fromY = -6, className = '', children }) {
+  const elRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const el = elRef.current;
+    if (!el) return undefined;
+    const reduced = prefersReducedMotion();
+    const tween = gsap.fromTo(
+      el,
+      reduced ? { opacity: 0 } : { opacity: 0, y: fromY },
+      {
+        opacity: 1,
+        y: 0,
+        duration: reduced ? DURATION.reduced : 0.18,
+        ease: EASE.ink,
+        clearProps: 'transform,opacity',
+      }
+    );
+    return () => tween.kill();
+  }, [fromY]);
+
+  useLayoutEffect(() => {
+    if (!closing || !elRef.current) return undefined;
+    const el = elRef.current;
+    const reduced = prefersReducedMotion();
+    const tween = gsap.to(
+      el,
+      reduced
+        ? { opacity: 0, duration: DURATION.exitFast, ease: EASE.ink }
+        : { opacity: 0, y: fromY * 0.7, duration: 0.14, ease: EASE.ink }
+    );
+    return () => tween.kill();
+  }, [closing, fromY]);
+
+  return (
+    <div ref={elRef} className={className}>
+      {children}
+    </div>
+  );
+}
+
+/**
  * Listens to LiveKit ParticipantConnected / ParticipantDisconnected events
  * (which only fire for peers joining/leaving AFTER local connect) and renders
- * subtle auto-dismissing notifications.
+ * subtle auto-dismissing notifications with smooth GSAP enter/exit.
  */
 function JoinLeaveToasts() {
   const room = useRoomContext();
@@ -267,13 +313,20 @@ function JoinLeaveToasts() {
     const pushToast = (kind, participant) => {
       const name = participant?.name || participant?.identity || 'A participant';
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-2), { id, kind, name }]);
+      setToasts((prev) => [...prev.slice(-2), { id, kind, name, closing: false }]);
 
-      const timer = window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
+      const fadeTimer = window.setTimeout(() => {
+        setToasts((prev) =>
+          prev.map((t) => (t.id === id ? { ...t, closing: true } : t))
+        );
+        const removeTimer = window.setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+          timersRef.current.delete(`${id}-rm`);
+        }, 160);
+        timersRef.current.set(`${id}-rm`, removeTimer);
         timersRef.current.delete(id);
-      }, 3500);
-      timersRef.current.set(id, timer);
+      }, 3350);
+      timersRef.current.set(id, fadeTimer);
     };
 
     const onConnected = (p) => {
@@ -323,9 +376,11 @@ function JoinLeaveToasts() {
       className="pointer-events-none absolute top-3 left-3 z-30 flex flex-col gap-1.5"
     >
       {toasts.map((t) => (
-        <div
+        <AnimatedOverlayChip
           key={t.id}
-          className="kizuna-toast flex items-center gap-2 border border-[var(--rule-strong)] bg-[var(--bg)]/95 px-3 py-1.5 text-xs text-[var(--ink)]"
+          closing={t.closing}
+          fromY={-6}
+          className="flex items-center gap-2 border border-[var(--rule-strong)] bg-[var(--bg)]/95 px-3 py-1.5 text-xs text-[var(--ink)]"
         >
           {t.kind === 'joined' ? (
             <UserPlus className="h-3.5 w-3.5 text-[var(--ok)]" />
@@ -336,7 +391,7 @@ function JoinLeaveToasts() {
             <strong className="font-semibold">{t.name}</strong>{' '}
             {t.kind === 'joined' ? 'joined the meeting' : 'left the meeting'}
           </span>
-        </div>
+        </AnimatedOverlayChip>
       ))}
     </div>
   );
@@ -344,30 +399,37 @@ function JoinLeaveToasts() {
 
 function EndMeetingDialog({ open, onCancel, onConfirm, isEnding, error }) {
   const cancelBtnRef = useRef(null);
+  const { isMounted, backdropRef, panelRef } = usePresence(open, {
+    preset: 'modal',
+  });
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || !isMounted) return undefined;
     cancelBtnRef.current?.focus();
     const onKeyDown = (e) => {
       if (e.key === 'Escape' && !isEnding) onCancel();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [open, isEnding, onCancel]);
+  }, [open, isMounted, isEnding, onCancel]);
 
-  if (!open) return null;
+  if (!isMounted) return null;
 
   return (
     <div
+      ref={backdropRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="end-meeting-title"
-      className="kizuna-modal-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !isEnding) onCancel();
       }}
     >
-      <div className="kizuna-modal-panel w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-[var(--ink)] sm:max-w-md sm:border sm:p-6">
+      <div
+        ref={panelRef}
+        className="w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-[var(--ink)] sm:max-w-md sm:border sm:p-6"
+      >
         <h2
           id="end-meeting-title"
           className="font-ui text-xl font-semibold text-[var(--ink)]"
@@ -417,33 +479,52 @@ function RemoveParticipantDialog({
 }) {
   const cancelBtnRef = useRef(null);
   const open = Boolean(participant);
+  const [renderedParticipant, setRenderedParticipant] = useState(participant);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (participant) {
+      setRenderedParticipant(participant);
+    }
+  }, [participant]);
+
+  const { isMounted, backdropRef, panelRef } = usePresence(open, {
+    preset: 'modal',
+    onExited: () => setRenderedParticipant(null),
+  });
+
+  useEffect(() => {
+    if (!open || !isMounted) return undefined;
     cancelBtnRef.current?.focus();
     const onKeyDown = (e) => {
       if (e.key === 'Escape' && !isRemoving) onCancel();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [open, isRemoving, onCancel]);
+  }, [open, isMounted, isRemoving, onCancel]);
 
-  if (!open) return null;
+  const activeParticipant = participant || renderedParticipant;
+  if (!isMounted || !activeParticipant) return null;
 
   const displayName =
-    participant.name || participant.identity || 'this participant';
+    activeParticipant.name ||
+    activeParticipant.identity ||
+    'this participant';
 
   return (
     <div
+      ref={backdropRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="remove-participant-title"
-      className="kizuna-modal-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !isRemoving) onCancel();
       }}
     >
-      <div className="kizuna-modal-panel w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-[var(--ink)] sm:max-w-md sm:border sm:p-6">
+      <div
+        ref={panelRef}
+        className="w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-[var(--ink)] sm:max-w-md sm:border sm:p-6"
+      >
         <h2
           id="remove-participant-title"
           className="font-ui text-xl font-semibold text-[var(--ink)]"
@@ -561,9 +642,11 @@ function ControlNoticeToasts({ notices }) {
       className="pointer-events-none absolute top-3 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5"
     >
       {notices.map((n) => (
-        <div
+        <AnimatedOverlayChip
           key={n.id}
-          className="kizuna-toast flex items-center gap-2 border border-[var(--rule-strong)] bg-[var(--bg)]/95 px-3.5 py-2 text-xs font-medium text-[var(--ink)]"
+          closing={n.closing}
+          fromY={-6}
+          className="flex items-center gap-2 border border-[var(--rule-strong)] bg-[var(--bg)]/95 px-3.5 py-2 text-xs font-medium text-[var(--ink)]"
         >
           {n.kind === 'muted' ? (
             <MicOff className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
@@ -573,7 +656,7 @@ function ControlNoticeToasts({ notices }) {
             <MonitorOff className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
           )}
           <span>{n.text}</span>
-        </div>
+        </AnimatedOverlayChip>
       ))}
     </div>
   );
@@ -747,12 +830,19 @@ export function ActiveMeetingWorkspace({
 
   const pushControlNotice = useCallback((kind, text) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setControlNotices((prev) => [...prev.slice(-2), { id, kind, text }]);
-    const timer = window.setTimeout(() => {
-      setControlNotices((prev) => prev.filter((n) => n.id !== id));
+    setControlNotices((prev) => [...prev.slice(-2), { id, kind, text, closing: false }]);
+    const fadeTimer = window.setTimeout(() => {
+      setControlNotices((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, closing: true } : n))
+      );
+      const removeTimer = window.setTimeout(() => {
+        setControlNotices((prev) => prev.filter((n) => n.id !== id));
+        noticeTimersRef.current.delete(`${id}-rm`);
+      }, 160);
+      noticeTimersRef.current.set(`${id}-rm`, removeTimer);
       noticeTimersRef.current.delete(id);
-    }, 4500);
-    noticeTimersRef.current.set(id, timer);
+    }, 4350);
+    noticeTimersRef.current.set(id, fadeTimer);
   }, []);
 
   const showHostActionError = useCallback((msg) => {
@@ -1452,9 +1542,10 @@ export function ActiveMeetingWorkspace({
               {pendingJoinRequests.slice(0, 2).map((req) => {
                 const isBusy = decidingRequestIds.has(req.user_id);
                 return (
-                  <div
+                  <AnimatedOverlayChip
                     key={req.user_id}
-                    className="kizuna-toast flex items-center justify-between gap-3 border border-[var(--rule)] bg-[var(--bg)] px-3.5 py-2.5 shadow-lg"
+                    fromY={6}
+                    className="flex items-center justify-between gap-3 border border-[var(--rule)] bg-[var(--bg)] px-3.5 py-2.5 shadow-lg"
                   >
                     <div className="min-w-0">
                       <div className="truncate text-xs font-medium text-[var(--ink)]">
@@ -1484,7 +1575,7 @@ export function ActiveMeetingWorkspace({
                         Admit
                       </button>
                     </div>
-                  </div>
+                  </AnimatedOverlayChip>
                 );
               })}
               {pendingJoinRequests.length > 2 && (

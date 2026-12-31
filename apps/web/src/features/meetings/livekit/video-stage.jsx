@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   useParticipants,
   useSpeakingParticipants,
@@ -7,6 +7,8 @@ import {
 import { Track } from 'livekit-client';
 import { ChevronLeft, ChevronRight, MonitorUp, PinOff } from 'lucide-react';
 import { EnsoLoader } from '@/components/ui/enso-loader';
+import { DURATION, EASE, Flip, clearMotionProps, gsap } from '@/lib/motion';
+import { useReducedMotion } from '@/lib/use-motion';
 import { ParticipantTile } from './participant-tile';
 import {
   CameraRail,
@@ -25,6 +27,8 @@ import {
   selectSpeakerCandidate,
   stabilizeTrackSlots,
 } from './stage-layout';
+
+const MAX_FLIP_TILES = 12;
 
 function sameStringList(a, b) {
   if (a.length !== b.length) return false;
@@ -188,8 +192,15 @@ export function VideoStage({
   onHasActiveShareChange,
 }) {
   const isMobile = useIsMobile();
+  const reduced = useReducedMotion();
   const pageSize = isMobile ? MOBILE_PAGE_SIZE : DESKTOP_PAGE_SIZE;
   const [page, setPage] = useState(1);
+
+  const stageContainerRef = useRef(null);
+  const lastFlipStateRef = useRef(null);
+  const lastSignatureRef = useRef('');
+  const flipTweenRef = useRef(null);
+  const isAnimatingRef = useRef(false);
 
   const participants = useParticipants();
   const rawTracks = useTracks(
@@ -261,6 +272,7 @@ export function VideoStage({
   );
 
   const hasActiveShare = Boolean(activeShare);
+  const activeShareKey = activeShare ? getScreenShareKey(activeShare) : '';
 
   useEffect(() => {
     onHasActiveShareChange?.(hasActiveShare);
@@ -314,17 +326,182 @@ export function VideoStage({
     }
   }, [page, totalPages]);
 
+  const { items: gridItems, currentPage } = useMemo(
+    () => paginateTracks(gridTracks, page, pageSize),
+    [gridTracks, page, pageSize]
+  );
+
+  // Signature representing the structural layout of visible stage tiles.
+  // Normal audio activity and SideDrawer continuous width glides do not fire Flip.
+  const stageSignature = useMemo(() => {
+    if (rawTracks.length === 0 && screenShares.length === 0) return 'empty';
+    if (stageView === 'presentation') {
+      const railIds =
+        layoutMode === 'focus'
+          ? ''
+          : stableRailTracks
+              .slice(0, maxFilmstrip)
+              .map((t) => t.participant.identity)
+              .join(',');
+      return `pres:${layoutMode}:${activeShareKey}:${railIds}`;
+    }
+    if (stageView === 'speaker' && spotlightTrack) {
+      const railIds =
+        layoutMode === 'focus'
+          ? ''
+          : stableRailTracks
+              .slice(0, maxFilmstrip)
+              .map((t) => t.participant.identity)
+              .join(',');
+      return `spk:${layoutMode}:${spotlightTrack.participant.identity}:${railIds}`;
+    }
+    const gridIds = gridItems
+      .map((t) =>
+        t.source === Track.Source.ScreenShare
+          ? `s:${getScreenShareKey(t)}`
+          : `c:${t.participant.identity}`
+      )
+      .join(',');
+    return `grid:${currentPage}:${gridIds}`;
+  }, [
+    rawTracks.length,
+    screenShares.length,
+    stageView,
+    layoutMode,
+    activeShareKey,
+    spotlightTrack,
+    stableRailTracks,
+    maxFilmstrip,
+    gridItems,
+    currentPage,
+  ]);
+
+  // Keep cached resting tile geometry fresh after viewport resize or Notes panel drag-resize
+  useEffect(() => {
+    const container = stageContainerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return undefined;
+
+    let timerId = null;
+    const ro = new ResizeObserver(() => {
+      if (isAnimatingRef.current) return;
+      if (timerId) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        if (isAnimatingRef.current || !stageContainerRef.current) return;
+        const tiles = stageContainerRef.current.querySelectorAll('[data-flip-id]');
+        if (tiles.length > 0 && tiles.length <= MAX_FLIP_TILES) {
+          lastFlipStateRef.current = Flip.getState(tiles);
+        }
+      }, 120);
+    });
+
+    ro.observe(container);
+    return () => {
+      ro.disconnect();
+      if (timerId) window.clearTimeout(timerId);
+    };
+  }, []);
+
+  // GPU-composited GSAP Flip spatial continuity across Grid / Sidebar / Spotlight,
+  // pinning, screen sharing, and participant joins/leaves.
+  useLayoutEffect(() => {
+    const container = stageContainerRef.current;
+    if (!container) return undefined;
+
+    const tiles = Array.from(container.querySelectorAll('[data-flip-id]'));
+
+    if (tiles.length === 0 || stageSignature === 'empty') {
+      lastFlipStateRef.current = null;
+      lastSignatureRef.current = stageSignature;
+      return undefined;
+    }
+
+    const prevState = lastFlipStateRef.current;
+    const prevSignature = lastSignatureRef.current;
+    lastSignatureRef.current = stageSignature;
+
+    // Skip Flip on initial mount, identical layout, reduced motion, or >12 tiles
+    if (
+      !prevState ||
+      !prevSignature ||
+      prevSignature === 'empty' ||
+      prevSignature === stageSignature ||
+      reduced ||
+      tiles.length > MAX_FLIP_TILES
+    ) {
+      lastFlipStateRef.current =
+        tiles.length <= MAX_FLIP_TILES ? Flip.getState(tiles) : null;
+      return undefined;
+    }
+
+    if (flipTweenRef.current) {
+      flipTweenRef.current.kill();
+      flipTweenRef.current = null;
+      clearMotionProps(tiles, 'transform,opacity');
+    }
+
+    isAnimatingRef.current = true;
+
+    const tween = Flip.from(prevState, {
+      targets: tiles,
+      duration: DURATION.flip,
+      ease: EASE.shoji,
+      scale: true,
+      simple: true,
+      prune: true,
+      onEnter: (elements) =>
+        gsap.fromTo(
+          elements,
+          { opacity: 0, scale: 0.96 },
+          {
+            opacity: 1,
+            scale: 1,
+            duration: DURATION.ui,
+            ease: EASE.ink,
+            clearProps: 'transform,opacity',
+          }
+        ),
+      onComplete: () => {
+        isAnimatingRef.current = false;
+        if (flipTweenRef.current === tween) {
+          flipTweenRef.current = null;
+        }
+        clearMotionProps(tiles, 'transform,opacity');
+        const currentContainer = stageContainerRef.current;
+        if (currentContainer) {
+          const settled = currentContainer.querySelectorAll('[data-flip-id]');
+          lastFlipStateRef.current =
+            settled.length > 0 && settled.length <= MAX_FLIP_TILES
+              ? Flip.getState(settled)
+              : null;
+        }
+      },
+    });
+
+    flipTweenRef.current = tween;
+
+    return undefined;
+  }, [stageSignature, reduced]);
+
+  // Clean up any active Flip animation on unmount
+  useEffect(() => {
+    return () => {
+      flipTweenRef.current?.kill();
+      flipTweenRef.current = null;
+      isAnimatingRef.current = false;
+    };
+  }, []);
+
+  let stageContent;
+
   if (rawTracks.length === 0 && screenShares.length === 0) {
-    return (
+    stageContent = (
       <div className="flex flex-1 items-center justify-center p-4">
         <EnsoLoader size="md" label="Connecting..." />
       </div>
     );
-  }
-
-  // PRESENTATION VIEW (Sidebar or Spotlight while a screen share is active)
-  if (stageView === 'presentation') {
-    return (
+  } else if (stageView === 'presentation') {
+    // PRESENTATION VIEW (Sidebar or Spotlight while a screen share is active)
+    stageContent = (
       <ScreenShareStage
         screenShares={screenShares}
         activeShare={activeShare}
@@ -338,17 +515,18 @@ export function VideoStage({
         hideFilmstrip={layoutMode === 'focus'}
       />
     );
-  }
-
-  // SPEAKER / SPOTLIGHT VIEW (shares the exact same adaptive right-hand rail as Presentation)
-  if (stageView === 'speaker' && spotlightTrack) {
+  } else if (stageView === 'speaker' && spotlightTrack) {
+    // SPEAKER / SPOTLIGHT VIEW (shares the exact same adaptive right-hand rail as Presentation)
     const visibleFilmstrip = stableRailTracks.slice(0, maxFilmstrip);
     const overflowCount = stableRailTracks.length - visibleFilmstrip.length;
 
-    return (
+    stageContent = (
       <div className="@container flex min-h-0 min-w-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-1.5 md:p-2 @[1080px]:flex-row">
-          <div className="relative min-h-0 min-w-0 flex-1">
+          <div
+            data-flip-id={`cam-${spotlightTrack.participant.identity}`}
+            className="relative min-h-0 min-w-0 flex-1"
+          >
             {(spotlight.isPinned || activeShare) && (
               <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-1.5">
                 {spotlight.isPinned && (
@@ -394,76 +572,84 @@ export function VideoStage({
         </div>
       </div>
     );
+  } else {
+    // GRID VIEW (Viewport-fitting paginated grid: max 12 desktop, max 4 mobile; includes active shares)
+    const { cols, rows } = getGridDimensions(gridItems.length, isMobile);
+
+    stageContent = (
+      <div className="flex min-h-0 flex-1 flex-col gap-2 p-1.5 md:p-2">
+        <div
+          className="grid min-h-0 flex-1 gap-2"
+          style={{
+            gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+          }}
+        >
+          {gridItems.map((trackRef) => {
+            const isShare = trackRef.source === Track.Source.ScreenShare;
+            const key = isShare
+              ? getScreenShareKey(trackRef)
+              : `${trackRef.participant.identity}-${trackRef.source}`;
+            const flipId = isShare
+              ? `share-${key}`
+              : `cam-${trackRef.participant.identity}`;
+            return (
+              <div key={key} data-flip-id={flipId} className="min-h-0 min-w-0">
+                {isShare ? (
+                  <ScreenShareGridTile
+                    trackRef={trackRef}
+                    onFocus={() => {
+                      setSelectedShareKey(key);
+                      onClearPin?.();
+                      onLayoutModeChange?.('sidebar');
+                    }}
+                  />
+                ) : (
+                  <ParticipantTile
+                    trackRef={trackRef}
+                    hostId={hostId}
+                    isPinned={pinnedIdentity === trackRef.participant.identity}
+                    onTogglePin={onTogglePin}
+                    compact={gridItems.length >= 9}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {totalPages > 1 && (
+          <div className="flex shrink-0 items-center justify-center gap-3">
+            <button
+              type="button"
+              disabled={currentPage <= 1}
+              onClick={() => setPage(currentPage - 1)}
+              className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40 md:h-8 md:w-8"
+              aria-label="Previous page"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="text-xs tabular-nums text-[var(--ink2)]">
+              Page {currentPage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={currentPage >= totalPages}
+              onClick={() => setPage(currentPage + 1)}
+              className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40 md:h-8 md:w-8"
+              aria-label="Next page"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
   }
 
-  // GRID VIEW (Viewport-fitting paginated grid: max 12 desktop, max 4 mobile; includes active shares)
-  const { items, currentPage } = paginateTracks(gridTracks, page, pageSize);
-  const { cols, rows } = getGridDimensions(items.length, isMobile);
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 p-1.5 md:p-2">
-      <div
-        className="grid min-h-0 flex-1 gap-2"
-        style={{
-          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-          gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
-        }}
-      >
-        {items.map((trackRef) => {
-          const isShare = trackRef.source === Track.Source.ScreenShare;
-          const key = isShare
-            ? getScreenShareKey(trackRef)
-            : `${trackRef.participant.identity}-${trackRef.source}`;
-          return (
-            <div key={key} className="min-h-0 min-w-0">
-              {isShare ? (
-                <ScreenShareGridTile
-                  trackRef={trackRef}
-                  onFocus={() => {
-                    setSelectedShareKey(key);
-                    onClearPin?.();
-                    onLayoutModeChange?.('sidebar');
-                  }}
-                />
-              ) : (
-                <ParticipantTile
-                  trackRef={trackRef}
-                  hostId={hostId}
-                  isPinned={pinnedIdentity === trackRef.participant.identity}
-                  onTogglePin={onTogglePin}
-                  compact={items.length >= 9}
-                />
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {totalPages > 1 && (
-        <div className="flex shrink-0 items-center justify-center gap-3">
-          <button
-            type="button"
-            disabled={currentPage <= 1}
-            onClick={() => setPage(currentPage - 1)}
-            className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40 md:h-8 md:w-8"
-            aria-label="Previous page"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <span className="text-xs tabular-nums text-[var(--ink2)]">
-            Page {currentPage} / {totalPages}
-          </span>
-          <button
-            type="button"
-            disabled={currentPage >= totalPages}
-            onClick={() => setPage(currentPage + 1)}
-            className="flex h-11 w-11 cursor-pointer items-center justify-center border border-[var(--rule-strong)] bg-[var(--bg)] text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40 md:h-8 md:w-8"
-            aria-label="Next page"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+    <div ref={stageContainerRef} className="flex min-h-0 min-w-0 flex-1">
+      {stageContent}
     </div>
   );
 }

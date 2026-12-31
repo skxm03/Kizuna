@@ -10,6 +10,7 @@ import {
   supportsAudioOutputSelection,
 } from 'livekit-client';
 import { AnimatedCheck } from '@/components/ui/enso-loader';
+import { useMagneticListHover, usePresence, useQuickMeter } from '@/lib/use-motion';
 import {
   Check,
   ChevronUp,
@@ -60,6 +61,7 @@ const SCREEN_SHARE_PUBLISH_OPTIONS = {
 };
 
 function MicSettingsPopover({
+  open,
   devices,
   activeDeviceId,
   onSelect,
@@ -71,15 +73,26 @@ function MicSettingsPopover({
   onToggleTest,
   onClose,
 }) {
+  const listHover = useMagneticListHover({ duration: 0.15 });
+  const { isMounted, panelRef } = usePresence(open, {
+    preset: 'popoverUp',
+    onExited: listHover.hide,
+  });
+  const meterBarRef = useRef(null);
+  useQuickMeter(meterBarRef, isMicEnabled ? meter.level / 100 : 0);
+
+  if (!isMounted) return null;
+
   const isModified =
     settings.volume !== DEFAULT_MIC_SETTINGS.volume ||
     settings.threshold !== DEFAULT_MIC_SETTINGS.threshold;
 
   return (
     <div
+      ref={panelRef}
       role="dialog"
       aria-label="Microphone settings"
-      className="kizuna-popover absolute bottom-full left-0 z-30 mb-2 w-72 border border-[var(--rule-strong)] bg-[var(--bg)] shadow-lg"
+      className="absolute bottom-full left-0 z-30 mb-2 w-72 origin-bottom-left border border-[var(--rule-strong)] bg-[var(--bg)] shadow-lg"
     >
       <div className="border-b border-[var(--rule)] px-3 py-2">
         <span className="text-xs font-medium text-[var(--ink2)]">Microphone</span>
@@ -89,33 +102,41 @@ function MicSettingsPopover({
         {devices.length === 0 ? (
           <div className="px-3 py-2 text-xs text-[var(--ink2)]">No devices found</div>
         ) : (
-          devices.map((device, idx) => {
-            const isActive = device.deviceId === activeDeviceId;
-            return (
-              <button
-                key={device.deviceId || idx}
-                type="button"
-                role="menuitemradio"
-                aria-checked={isActive}
-                onClick={() => {
-                  onSelect(device.deviceId);
-                  onClose();
-                }}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                  isActive
-                    ? 'bg-[var(--s1)] font-semibold text-[var(--ink)]'
-                    : 'text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <span className="truncate">
-                  {device.label || `Microphone ${idx + 1}`}
-                </span>
-                {isActive && (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
-                )}
-              </button>
-            );
-          })
+          <div onPointerLeave={listHover.hide} className="relative">
+            <div
+              ref={listHover.highlightRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-[var(--s1)] opacity-0"
+            />
+            {devices.map((device, idx) => {
+              const isActive = device.deviceId === activeDeviceId;
+              return (
+                <button
+                  key={device.deviceId || idx}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isActive}
+                  onPointerEnter={(e) => listHover.moveToRow(e.currentTarget)}
+                  onClick={() => {
+                    onSelect(device.deviceId);
+                    onClose();
+                  }}
+                  className={`relative z-10 flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                    isActive
+                      ? 'bg-[var(--s1)] font-semibold text-[var(--ink)]'
+                      : 'text-[var(--ink2)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <span className="truncate">
+                    {device.label || `Microphone ${idx + 1}`}
+                  </span>
+                  {isActive && (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -171,15 +192,15 @@ function MicSettingsPopover({
               />
             )}
 
-            {/* Live smoothed dBFS input fill */}
+            {/* Live smoothed dBFS input fill (GPU-composited scaleX via quickTo) */}
             <div
+              ref={meterBarRef}
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-y-0 left-0 transition-[width,background-color] duration-75 ${
+              className={`pointer-events-none absolute inset-0 origin-left transition-colors duration-75 ${
                 isMicEnabled && meter.gateOpen
                   ? 'bg-[var(--ok)]/80'
                   : 'bg-[var(--ink2)]/35'
               }`}
-              style={{ width: `${isMicEnabled ? meter.level : 0}%` }}
             />
 
             {/* Draggable scarlet gate thumb directly overlaid on the live meter */}
@@ -247,12 +268,20 @@ function MicSettingsPopover({
   );
 }
 
-function DevicePopover({ title, devices, activeDeviceId, onSelect, onClose }) {
+function DevicePopover({ open, title, devices, activeDeviceId, onSelect, onClose }) {
+  const listHover = useMagneticListHover({ duration: 0.15 });
+  const { isMounted, panelRef } = usePresence(open, {
+    preset: 'popoverUp',
+    onExited: listHover.hide,
+  });
+  if (!isMounted) return null;
+
   return (
     <div
+      ref={panelRef}
       role="menu"
       aria-label={title}
-      className="kizuna-popover absolute bottom-full left-0 z-30 mb-2 w-64 border border-[var(--rule)] bg-[var(--bg)] shadow-lg"
+      className="absolute bottom-full left-0 z-30 mb-2 w-64 origin-bottom-left border border-[var(--rule)] bg-[var(--bg)] shadow-lg"
     >
       <div className="border-b border-[var(--rule)] px-3 py-2">
         <span className="text-xs font-medium text-[var(--ink2)]">{title}</span>
@@ -261,33 +290,41 @@ function DevicePopover({ title, devices, activeDeviceId, onSelect, onClose }) {
         {devices.length === 0 ? (
           <div className="px-3 py-2 text-xs text-[var(--ink2)]">No devices found</div>
         ) : (
-          devices.map((device, idx) => {
-            const isActive = device.deviceId === activeDeviceId;
-            return (
-              <button
-                key={device.deviceId || idx}
-                type="button"
-                role="menuitemradio"
-                aria-checked={isActive}
-                onClick={() => {
-                  onSelect(device.deviceId);
-                  onClose();
-                }}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                  isActive
-                    ? 'bg-[var(--s1)] font-semibold text-[var(--ink)]'
-                    : 'text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <span className="truncate">
-                  {device.label || `${title} ${idx + 1}`}
-                </span>
-                {isActive && (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
-                )}
-              </button>
-            );
-          })
+          <div onPointerLeave={listHover.hide} className="relative">
+            <div
+              ref={listHover.highlightRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-[var(--s1)] opacity-0"
+            />
+            {devices.map((device, idx) => {
+              const isActive = device.deviceId === activeDeviceId;
+              return (
+                <button
+                  key={device.deviceId || idx}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isActive}
+                  onPointerEnter={(e) => listHover.moveToRow(e.currentTarget)}
+                  onClick={() => {
+                    onSelect(device.deviceId);
+                    onClose();
+                  }}
+                  className={`relative z-10 flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                    isActive
+                      ? 'bg-[var(--s1)] font-semibold text-[var(--ink)]'
+                      : 'text-[var(--ink2)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <span className="truncate">
+                    {device.label || `${title} ${idx + 1}`}
+                  </span>
+                  {isActive && (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
     </div>
@@ -362,6 +399,16 @@ export function MeetingControls({
   const controlsRef = useRef(null);
   const processorRef = useRef(null);
   const attachedTrackRef = useRef(null);
+  const layoutHover = useMagneticListHover({ duration: 0.15 });
+  const { isMounted: isLayoutMenuMounted, panelRef: layoutMenuRef } = usePresence(
+    openMenu === 'layout',
+    { preset: 'popoverUp', onExited: layoutHover.hide }
+  );
+  const {
+    isMounted: isMoreSheetMounted,
+    backdropRef: moreSheetBackdropRef,
+    panelRef: moreSheetPanelRef,
+  } = usePresence(showMoreSheet, { preset: 'sheet' });
 
   const showSpeakerSelect =
     supportsAudioOutputSelection() && speakerSelect.devices.length > 0;
@@ -726,27 +773,26 @@ export function MeetingControls({
               >
                 <ChevronUp className="h-3.5 w-3.5" />
               </button>
-              {openMenu === 'mic' && (
-                <MicSettingsPopover
-                  devices={micSelect.devices}
-                  activeDeviceId={micSelect.activeDeviceId}
-                  onSelect={(id) =>
-                    handleSelectDevice(
-                      micSelect.setActiveMediaDevice,
-                      id,
-                      'microphone',
-                      'audioDeviceId'
-                    )
-                  }
-                  settings={micSettings}
-                  onChangeSettings={handleUpdateMicSettings}
-                  meter={micMeter}
-                  isMicEnabled={isMicrophoneEnabled}
-                  isTesting={isMicTesting}
-                  onToggleTest={() => setIsMicTesting((v) => !v)}
-                  onClose={() => setOpenMenu(null)}
-                />
-              )}
+              <MicSettingsPopover
+                open={openMenu === 'mic'}
+                devices={micSelect.devices}
+                activeDeviceId={micSelect.activeDeviceId}
+                onSelect={(id) =>
+                  handleSelectDevice(
+                    micSelect.setActiveMediaDevice,
+                    id,
+                    'microphone',
+                    'audioDeviceId'
+                  )
+                }
+                settings={micSettings}
+                onChangeSettings={handleUpdateMicSettings}
+                meter={micMeter}
+                isMicEnabled={isMicrophoneEnabled}
+                isTesting={isMicTesting}
+                onToggleTest={() => setIsMicTesting((v) => !v)}
+                onClose={() => setOpenMenu(null)}
+              />
             </div>
 
             {/* Camera split control */}
@@ -783,22 +829,21 @@ export function MeetingControls({
               >
                 <ChevronUp className="h-3.5 w-3.5" />
               </button>
-              {openMenu === 'cam' && (
-                <DevicePopover
-                  title="Camera"
-                  devices={camSelect.devices}
-                  activeDeviceId={camSelect.activeDeviceId}
-                  onSelect={(id) =>
-                    handleSelectDevice(
-                      camSelect.setActiveMediaDevice,
-                      id,
-                      'camera',
-                      'videoDeviceId'
-                    )
-                  }
-                  onClose={() => setOpenMenu(null)}
-                />
-              )}
+              <DevicePopover
+                open={openMenu === 'cam'}
+                title="Camera"
+                devices={camSelect.devices}
+                activeDeviceId={camSelect.activeDeviceId}
+                onSelect={(id) =>
+                  handleSelectDevice(
+                    camSelect.setActiveMediaDevice,
+                    id,
+                    'camera',
+                    'videoDeviceId'
+                  )
+                }
+                onClose={() => setOpenMenu(null)}
+              />
             </div>
 
             {/* Screen Share button directly next to Camera (hidden on unsupported browsers) */}
@@ -857,22 +902,21 @@ export function MeetingControls({
                   <Volume2 className="h-4 w-4 text-[var(--ink2)]" />
                   <ChevronUp className="h-3.5 w-3.5 text-[var(--ink2)]" />
                 </button>
-                {openMenu === 'speaker' && (
-                  <DevicePopover
-                    title="Speaker"
-                    devices={speakerSelect.devices}
-                    activeDeviceId={speakerSelect.activeDeviceId}
-                    onSelect={(id) =>
-                      handleSelectDevice(
-                        speakerSelect.setActiveMediaDevice,
-                        id,
-                        'speaker',
-                        'audioOutputId'
-                      )
-                    }
-                    onClose={() => setOpenMenu(null)}
-                  />
-                )}
+                <DevicePopover
+                  open={openMenu === 'speaker'}
+                  title="Speaker"
+                  devices={speakerSelect.devices}
+                  activeDeviceId={speakerSelect.activeDeviceId}
+                  onSelect={(id) =>
+                    handleSelectDevice(
+                      speakerSelect.setActiveMediaDevice,
+                      id,
+                      'speaker',
+                      'audioOutputId'
+                    )
+                  }
+                  onClose={() => setOpenMenu(null)}
+                />
               </div>
             )}
 
@@ -905,11 +949,12 @@ export function MeetingControls({
                 <ChevronUp className="h-3.5 w-3.5 text-[var(--ink2)]" />
               </button>
 
-              {openMenu === 'layout' && (
+              {isLayoutMenuMounted && (
                 <div
+                  ref={layoutMenuRef}
                   role="menu"
                   aria-label="Stage layout"
-                  className="kizuna-popover absolute bottom-full left-0 z-30 mb-2 w-56 border border-[var(--rule)] bg-[var(--bg)] shadow-lg"
+                  className="absolute bottom-full left-0 z-30 mb-2 w-56 origin-bottom-left border border-[var(--rule)] bg-[var(--bg)] shadow-lg"
                 >
                   <div className="border-b border-[var(--rule)] px-3 py-2">
                     <span className="text-xs font-medium text-[var(--ink2)]">
@@ -917,58 +962,68 @@ export function MeetingControls({
                     </span>
                   </div>
                   <div className="py-1">
-                    {[
-                      {
-                        id: 'sidebar',
-                        label: 'Sidebar',
-                        hint: hasActiveShare ? 'Screen + rail' : 'Speaker + rail',
-                        icon: PanelRight,
-                      },
-                      {
-                        id: 'focus',
-                        label: 'Spotlight',
-                        hint: hasActiveShare ? 'Screen only' : 'Speaker only',
-                        icon: Square,
-                      },
-                      {
-                        id: 'grid',
-                        label: 'Grid',
-                        hint: 'All tiles',
-                        icon: LayoutGrid,
-                      },
-                    ].map(({ id, label, hint, icon: Icon }) => {
-                      const isActive = layoutMode === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={isActive}
-                          onClick={() => {
-                            onLayoutModeChange?.(id);
-                            setOpenMenu(null);
-                          }}
-                          className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                            isActive
-                              ? 'bg-[var(--s1)] font-semibold text-[var(--ink)]'
-                              : 'text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)]'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5">
-                            <Icon className="h-3.5 w-3.5 shrink-0" />
-                            <span>
-                              <span className="block">{label}</span>
-                              <span className="block text-[11px] font-normal text-[var(--ink2)]">
-                                {hint}
+                    <div onPointerLeave={layoutHover.hide} className="relative">
+                      <div
+                        ref={layoutHover.highlightRef}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 top-0 z-0 bg-[var(--s1)] opacity-0"
+                      />
+                      {[
+                        {
+                          id: 'sidebar',
+                          label: 'Sidebar',
+                          hint: hasActiveShare ? 'Screen + rail' : 'Speaker + rail',
+                          icon: PanelRight,
+                        },
+                        {
+                          id: 'focus',
+                          label: 'Spotlight',
+                          hint: hasActiveShare ? 'Screen only' : 'Speaker only',
+                          icon: Square,
+                        },
+                        {
+                          id: 'grid',
+                          label: 'Grid',
+                          hint: 'All tiles',
+                          icon: LayoutGrid,
+                        },
+                      ].map(({ id, label, hint, icon: Icon }) => {
+                        const isActive = layoutMode === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={isActive}
+                            onPointerEnter={(e) =>
+                              layoutHover.moveToRow(e.currentTarget)
+                            }
+                            onClick={() => {
+                              onLayoutModeChange?.(id);
+                              setOpenMenu(null);
+                            }}
+                            className={`relative z-10 flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                              isActive
+                                ? 'bg-[var(--s1)] font-semibold text-[var(--ink)]'
+                                : 'text-[var(--ink2)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5">
+                              <Icon className="h-3.5 w-3.5 shrink-0" />
+                              <span>
+                                <span className="block">{label}</span>
+                                <span className="block text-[11px] font-normal text-[var(--ink2)]">
+                                  {hint}
+                                </span>
                               </span>
                             </span>
-                          </span>
-                          {isActive && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
-                          )}
-                        </button>
-                      );
-                    })}
+                            {isActive && (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-[var(--red)]" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
@@ -1072,17 +1127,21 @@ export function MeetingControls({
       </footer>
 
       {/* Mobile More Bottom Sheet */}
-      {showMoreSheet && (
+      {isMoreSheetMounted && (
         <div
+          ref={moreSheetBackdropRef}
           role="dialog"
           aria-modal="true"
           aria-label="Meeting options"
-          className="kizuna-modal-backdrop fixed inset-0 z-50 flex items-end bg-black/55 md:hidden"
+          className="fixed inset-0 z-50 flex items-end bg-black/55 md:hidden"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setShowMoreSheet(false);
           }}
         >
-          <div className="kizuna-sheet w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-[var(--ink)]">
+          <div
+            ref={moreSheetPanelRef}
+            className="w-full border-t border-[var(--rule-strong)] bg-[var(--bg)] px-5 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-[var(--ink)]"
+          >
             <div className="mb-3 flex items-center justify-between">
               <span className="font-ui text-sm font-semibold text-[var(--ink)]">
                 Options

@@ -274,6 +274,11 @@ export function useCollaborativeNotes({
     getMarkdownRef.current = null;
   }, []);
 
+  const cursorUser = useMemo(
+    () => ({ name: currentUserName || 'Participant', color: cursorColor }),
+    [currentUserName, cursorColor]
+  );
+
   return {
     ydoc,
     provider,
@@ -281,7 +286,7 @@ export function useCollaborativeNotes({
     isLoaded,
     saveState,
     collaboratorCount,
-    cursorUser: { name: currentUserName || 'Participant', color: cursorColor },
+    cursorUser,
     registerMarkdownSerializer,
     flushSnapshot,
   };

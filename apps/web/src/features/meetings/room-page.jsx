@@ -4,6 +4,8 @@ import { useAuth } from '@/features/auth/use-auth';
 import { apiClient } from '@/lib/api-client';
 import { normalizeApiError } from '@/lib/api-error';
 import { formatScheduledDateTime } from '@/lib/calendar';
+import { DURATION, EASE, clearMotionProps, gsap, useGSAP } from '@/lib/motion';
+import { usePresence, useQuickMeter, useReducedMotion } from '@/lib/use-motion';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
 import { usePrejoinMedia } from './livekit/use-prejoin-media';
@@ -23,6 +25,84 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from 'lucide-react';
+
+function RoomStageReveal({ className = '', children }) {
+  const ref = useRef(null);
+  const reduced = useReducedMotion();
+
+  useGSAP(
+    () => {
+      const el = ref.current;
+      if (!el) return undefined;
+      gsap.fromTo(
+        el,
+        reduced ? { opacity: 0 } : { opacity: 0, y: 10 },
+        {
+          opacity: 1,
+          y: 0,
+          duration: reduced ? DURATION.reduced : 0.26,
+          ease: EASE.brush,
+          clearProps: 'transform,opacity',
+        }
+      );
+      return undefined;
+    },
+    { scope: ref, dependencies: [reduced] }
+  );
+
+  return (
+    <div ref={ref} className={className}>
+      {children}
+    </div>
+  );
+}
+
+function DeviceDisclosure({ open, children }) {
+  const { isMounted, panelRef } = usePresence(open, {
+    enter({ panel, reduced, interrupted }) {
+      if (!panel) return null;
+      if (reduced) {
+        return gsap.fromTo(
+          panel,
+          { opacity: 0, height: 'auto' },
+          {
+            opacity: 1,
+            duration: DURATION.reduced,
+            ease: EASE.ink,
+            clearProps: 'opacity,height',
+          }
+        );
+      }
+      const toVars = {
+        height: 'auto',
+        opacity: 1,
+        duration: 0.22,
+        ease: EASE.shoji,
+        onComplete: () => clearMotionProps(panel, 'height,opacity'),
+      };
+      return interrupted
+        ? gsap.to(panel, toVars)
+        : gsap.fromTo(panel, { height: 0, opacity: 0 }, toVars);
+    },
+    exit({ panel, reduced }) {
+      if (!panel) return null;
+      return gsap.to(
+        panel,
+        reduced
+          ? { opacity: 0, duration: DURATION.exitFast, ease: EASE.ink }
+          : { height: 0, opacity: 0, duration: 0.18, ease: EASE.shoji }
+      );
+    },
+  });
+
+  if (!isMounted) return null;
+
+  return (
+    <div ref={panelRef} className="overflow-hidden">
+      {children}
+    </div>
+  );
+}
 
 export function RoomPage() {
   const { id: roomId } = useParams();
@@ -82,9 +162,15 @@ function RoomPageContent({ roomId }) {
   const lastMediaRef = useRef(null);
 
   const previewVideoRef = useRef(null);
+  const prejoinMeterRef = useRef(null);
   const prejoin = usePrejoinMedia({
     active: lifecycleState === 'PREJOIN' && Boolean(meeting) && meeting.status !== 'ended',
   });
+
+  useQuickMeter(
+    prejoinMeterRef,
+    lifecycleState === 'PREJOIN' && prejoin.micEnabled ? prejoin.audioLevel : 0
+  );
 
   useEffect(() => {
     if (previewVideoRef.current) {
@@ -372,7 +458,7 @@ function RoomPageContent({ roomId }) {
       <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
         <RoomHeader onBack={goHome} />
 
-        <div className="mx-auto my-auto w-full max-w-md py-10 text-center">
+        <RoomStageReveal className="mx-auto my-auto w-full max-w-md py-10 text-center">
           <h1 className="font-display text-[clamp(32px,8vw,44px)] leading-tight font-semibold tracking-[-0.02em] text-[var(--ink)]">
             Meeting not found
           </h1>
@@ -388,7 +474,7 @@ function RoomPageContent({ roomId }) {
             <span>Back to meetings</span>
             <ArrowRight className="btn-hanko-arrow h-4 w-4" />
           </button>
-        </div>
+        </RoomStageReveal>
 
         <div className="h-4" />
       </div>
@@ -551,18 +637,18 @@ function RoomPageContent({ roomId }) {
                   </button>
                 </div>
 
-                {/* Flush 2px hairline mic input meter along the bottom edge */}
+                {/* Flush 2px hairline mic input meter along the bottom edge (GPU scaleX via quickTo) */}
                 <div
                   role="meter"
                   aria-label="Microphone input level"
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={prejoin.micEnabled ? levelPct : 0}
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-transparent"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-transparent"
                 >
                   <div
-                    className="h-full bg-[var(--red)] transition-[width] duration-75"
-                    style={{ width: `${prejoin.micEnabled ? levelPct : 0}%` }}
+                    ref={prejoinMeterRef}
+                    className="h-full w-full origin-left bg-[var(--red)]"
                   />
                 </div>
               </div>
@@ -585,7 +671,7 @@ function RoomPageContent({ roomId }) {
                     />
                   </button>
 
-                  {showDevices && (
+                  <DeviceDisclosure open={showDevices}>
                     <div className="mt-2 grid grid-cols-1 gap-4 border-t border-[var(--rule)] pt-3 sm:grid-cols-2">
                       {prejoin.audioDevices.length > 0 && (
                         <label className="flex flex-col gap-1">
@@ -650,7 +736,7 @@ function RoomPageContent({ roomId }) {
                         </label>
                       )}
                     </div>
-                  )}
+                  </DeviceDisclosure>
                 </div>
               )}
 
@@ -871,7 +957,7 @@ function RoomPageContent({ roomId }) {
       <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
         <RoomHeader onBack={goHome} />
 
-        <div className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
+        <RoomStageReveal className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
           <h1 className="font-display text-[clamp(30px,8vw,56px)] leading-[0.98] font-semibold tracking-[-0.02em] text-[var(--ink)]">
             You left {meeting?.title || 'the meeting'}
           </h1>
@@ -938,7 +1024,7 @@ function RoomPageContent({ roomId }) {
               </pre>
             </div>
           )}
-        </div>
+        </RoomStageReveal>
 
         <div className="h-4" />
       </div>
@@ -953,7 +1039,7 @@ function RoomPageContent({ roomId }) {
       <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
         <RoomHeader onBack={goHome} />
 
-        <div className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
+        <RoomStageReveal className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
           <h1 className="font-display text-[clamp(30px,8vw,56px)] leading-[0.98] font-semibold tracking-[-0.02em] text-[var(--ink)]">
             You were removed from {meeting?.title || 'the meeting'}
           </h1>
@@ -971,7 +1057,7 @@ function RoomPageContent({ roomId }) {
               <ArrowRight className="btn-hanko-arrow h-4 w-4" />
             </button>
           </div>
-        </div>
+        </RoomStageReveal>
 
         <div className="h-4" />
       </div>
@@ -985,7 +1071,7 @@ function RoomPageContent({ roomId }) {
     <div className="flex min-h-dvh flex-col justify-between bg-[var(--bg)] px-[var(--m)] pt-[max(var(--m),env(safe-area-inset-top))] pb-[max(var(--m),env(safe-area-inset-bottom))] text-[var(--ink)]">
       <RoomHeader onBack={goHome} />
 
-      <div className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
+      <RoomStageReveal className="mx-auto my-auto w-full max-w-2xl py-8 sm:py-12">
         <h1 className="font-display text-[clamp(30px,8vw,56px)] leading-[0.98] font-semibold tracking-[-0.02em] text-[var(--ink)]">
           {meeting?.title || 'Meeting'} ended
         </h1>
@@ -1034,7 +1120,7 @@ function RoomPageContent({ roomId }) {
             <ArrowRight className="btn-hanko-arrow h-4 w-4" />
           </button>
         </div>
-      </div>
+      </RoomStageReveal>
 
       <div className="h-4" />
     </div>

@@ -34,6 +34,7 @@ export function CameraRail({
       {tracks.map((trackRef) => (
         <div
           key={`${trackRef.participant.identity}-${trackRef.source}`}
+          data-flip-id={`cam-${trackRef.participant.identity}`}
           className="aspect-video h-full shrink-0 snap-start @[1080px]:h-auto @[1080px]:w-full"
         >
           <ParticipantTile
@@ -189,6 +190,7 @@ export function ScreenShareStage({
         {/* Primary Presentation Surface — edge-to-edge video, overlay chrome only */}
         <div
           ref={stageRef}
+          data-flip-id={`share-${activeKey}`}
           className={`group relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden border border-[var(--rule)] ${
             showingPlaceholder ? 'bg-[var(--s1)]' : 'bg-[var(--bg)]'
           }`}

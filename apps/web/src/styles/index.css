@@ -203,36 +203,10 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
 }
 
 /* ==========================================================================
-   Kizuna Motion System (GPU-composited transform, opacity, clip-path)
+   Kizuna Motion System (CSS compositor primitives; GSAP handles choreography)
    ========================================================================== */
 
-/* 1. Enso calligraphic ink-circle loader */
-@keyframes kizuna-enso-draw {
-  0% {
-    stroke-dashoffset: 100;
-    opacity: 0.25;
-  }
-  52% {
-    stroke-dashoffset: 10;
-    opacity: 1;
-  }
-  78% {
-    stroke-dashoffset: 10;
-    opacity: 1;
-  }
-  100% {
-    stroke-dashoffset: -92;
-    opacity: 0.2;
-  }
-}
-
-.kizuna-enso-path {
-  stroke-dasharray: 100;
-  stroke-dashoffset: 100;
-  animation: kizuna-enso-draw 1.85s var(--ease-in-out) infinite;
-}
-
-/* 2. Tapered 2px scarlet ink progress bar */
+/* 1. Tapered 2px scarlet ink progress bar (pure CSS compositor for busy loads) */
 @keyframes kizuna-ink-slide {
   0% {
     transform: translateX(-100%) scaleX(0.35);
@@ -250,95 +224,6 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
 .kizuna-ink-bar {
   transform-origin: left center;
   animation: kizuna-ink-slide 1.35s var(--ease-in-out) infinite;
-}
-
-/* 3. Self-drawing checkmark stroke */
-@keyframes kizuna-check-draw {
-  0% {
-    stroke-dashoffset: 102;
-    opacity: 0;
-  }
-  1% {
-    stroke-dashoffset: 100;
-    opacity: 1;
-  }
-  100% {
-    stroke-dashoffset: 0;
-    opacity: 1;
-  }
-}
-
-.kizuna-check-stroke {
-  stroke-dasharray: 102;
-  stroke-dashoffset: 102;
-  animation: kizuna-check-draw 210ms var(--ease-out) both;
-}
-
-/* 4. Authentic Kanji stroke-by-stroke drawing + wave choreography */
-@keyframes kizuna-kanji-stroke-draw {
-  0% {
-    stroke-dashoffset: 102;
-    opacity: 0;
-  }
-  1% {
-    stroke-dashoffset: 100;
-    opacity: 1;
-  }
-  100% {
-    stroke-dashoffset: 0;
-    opacity: 1;
-  }
-}
-
-.kizuna-kanji-stroke {
-  stroke-dasharray: 102;
-  stroke-dashoffset: 102;
-  animation: kizuna-kanji-stroke-draw var(--stroke-duration, 160ms) var(--ease-out) var(--stroke-delay, 0ms) both;
-}
-
-@keyframes kizuna-rise-in {
-  from {
-    opacity: 0;
-    transform: translateY(var(--enter-y, 12px));
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.kizuna-rise {
-  animation: kizuna-rise-in var(--enter-duration, 460ms) var(--ease-out) var(--delay, 0ms) both;
-}
-
-/* 5. Ambient drifting sakura petals with gentle wind sway & tumble (Login left field) */
-@keyframes kizuna-petal-fall {
-  0% {
-    transform: translate3d(0, -10vh, 0) rotate(0deg) scaleX(1);
-    opacity: 0;
-  }
-  10% {
-    opacity: var(--petal-opacity, 0.34);
-  }
-  35% {
-    transform: translate3d(var(--petal-sway, 20px), 30vh, 0) rotate(calc(var(--petal-rot, 160deg) * 0.35)) scaleX(0.72);
-  }
-  65% {
-    transform: translate3d(calc(var(--petal-drift, -60px) * 0.65), 68vh, 0) rotate(calc(var(--petal-rot, 160deg) * 0.7)) scaleX(1.05);
-    opacity: var(--petal-opacity, 0.34);
-  }
-  88% {
-    opacity: var(--petal-opacity, 0.34);
-  }
-  100% {
-    transform: translate3d(var(--petal-drift, -60px), 112vh, 0) rotate(var(--petal-rot, 160deg)) scaleX(0.8);
-    opacity: 0;
-  }
-}
-
-.kizuna-petal {
-  will-change: transform, opacity;
-  animation: kizuna-petal-fall var(--petal-duration, 13s) linear var(--petal-delay, 0s) infinite both;
 }
 
 /* 6. Hanko seal button press & fine-pointer hover arrow glide */
@@ -389,39 +274,7 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   }
 }
 
-/* 6b. Tactile ledger rows, inputs, directional view swaps, and calm Live indicator */
-.kizuna-row {
-  position: relative;
-  transition: background-color 150ms ease;
-}
-
-.kizuna-row::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 2px;
-  background-color: var(--ink);
-  transform: scaleY(0);
-  transform-origin: center;
-  transition: transform 180ms var(--ease-out);
-}
-
-.kizuna-row[data-live="true"]::before {
-  background-color: var(--red);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .kizuna-row:hover {
-    background-color: color-mix(in srgb, var(--s1) 65%, transparent);
-  }
-
-  .kizuna-row:hover::before {
-    transform: scaleY(1);
-  }
-}
-
+/* 6b. Tactile inputs and calm Live indicator */
 .kizuna-input {
   transition:
     border-color 150ms ease,
@@ -525,21 +378,6 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   cursor: ew-resize;
 }
 
-@keyframes kizuna-slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(var(--slide-x, 10px));
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-.kizuna-slide {
-  animation: kizuna-slide-in 200ms var(--ease-out) both;
-}
-
 @keyframes kizuna-live-breath {
   0%, 100% {
     opacity: 1;
@@ -601,153 +439,7 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   transform: translateX(18px) scale(0.92);
 }
 
-/* 7. Spatial surfaces: Shoji side drawer, popovers, toasts, modals */
-.kizuna-drawer {
-  transition:
-    transform 240ms var(--ease-drawer),
-    opacity 200ms var(--ease-out);
-}
-
-@starting-style {
-  .kizuna-drawer {
-    opacity: 0;
-    transform: translateX(18px);
-  }
-}
-
-.kizuna-popover {
-  transform-origin: bottom left;
-  transition:
-    transform 160ms var(--ease-out),
-    opacity 150ms var(--ease-out);
-}
-
-@starting-style {
-  .kizuna-popover {
-    opacity: 0;
-    transform: scale(0.96) translateY(4px);
-  }
-}
-
-.kizuna-toast {
-  transition:
-    transform 220ms var(--ease-out),
-    opacity 200ms var(--ease-out);
-}
-
-@starting-style {
-  .kizuna-toast {
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-}
-
-/* 7b. Makimono horizontal scroll toast (GPU-composited clip-path + transform) */
-@keyframes kizuna-scroll-unroll {
-  from {
-    opacity: 0.35;
-    clip-path: inset(-6px 0 -6px 100%);
-    transform: translateX(14px);
-  }
-  to {
-    opacity: 1;
-    clip-path: inset(-6px -2px -6px -4px);
-    transform: translateX(0);
-  }
-}
-
-@keyframes kizuna-scroll-fold {
-  from {
-    opacity: 1;
-    clip-path: inset(-6px -2px -6px -4px);
-    transform: translateX(0);
-  }
-  to {
-    opacity: 0.15;
-    clip-path: inset(-6px 0 -6px 100%);
-    transform: translateX(14px);
-  }
-}
-
-@keyframes kizuna-scroll-progress-drain {
-  from {
-    transform: scaleX(1);
-  }
-  to {
-    transform: scaleX(0);
-  }
-}
-
-.kizuna-scroll-toast {
-  will-change: transform, opacity, clip-path;
-  animation: kizuna-scroll-unroll 320ms var(--ease-out) both;
-}
-
-.kizuna-scroll-toast[data-state="closing"] {
-  animation: kizuna-scroll-fold 280ms var(--ease-out) both;
-}
-
-.kizuna-scroll-progress {
-  animation-name: kizuna-scroll-progress-drain;
-  animation-timing-function: linear;
-  animation-fill-mode: forwards;
-}
-
-.kizuna-modal-backdrop {
-  transition: opacity 180ms var(--ease-out);
-}
-
-.kizuna-modal-panel {
-  transform-origin: center;
-  transition:
-    transform 200ms var(--ease-out),
-    opacity 180ms var(--ease-out);
-}
-
-@starting-style {
-  .kizuna-modal-backdrop {
-    opacity: 0;
-  }
-  .kizuna-modal-panel {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-}
-
-/* Mobile bottom sheet */
-.kizuna-sheet {
-  transition:
-    transform 240ms var(--ease-drawer),
-    opacity 180ms var(--ease-out);
-}
-
-@starting-style {
-  .kizuna-sheet {
-    opacity: 0;
-    transform: translateY(100%);
-  }
-}
-
-/* 8. Smooth Notes Accordion */
-.kizuna-accordion {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows 220ms var(--ease-out),
-    opacity 180ms var(--ease-out);
-}
-
-.kizuna-accordion[data-open="true"] {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-
-.kizuna-accordion-inner {
-  overflow: hidden;
-}
-
-/* 8b. Calm Editorial Collaborative Notes (Tiptap + Yjs cursors) */
+/* 7. Calm Editorial Collaborative Notes (Tiptap + Yjs cursors) */
 .kizuna-notes-prose {
   font-family: var(--font-ui);
   font-size: 14px;
@@ -906,33 +598,9 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
     to { opacity: 1; }
   }
 
-  .kizuna-kanji-stroke {
-    animation: none;
-    stroke-dashoffset: 0;
-    opacity: 1;
-  }
-
-  .kizuna-rise,
-  .kizuna-slide,
-  .kizuna-scroll-toast {
-    animation: kizuna-fade-only 180ms ease both;
-    animation-delay: 0ms;
-    clip-path: none;
-  }
-
   .kizuna-live-dot {
     animation: none;
     opacity: 1;
-  }
-
-  .kizuna-petal {
-    display: none;
-  }
-
-  .kizuna-enso-path {
-    animation: none;
-    stroke-dashoffset: 12;
-    opacity: 0.85;
   }
 
   .kizuna-ink-bar {
@@ -941,15 +609,6 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
     opacity: 0.7;
   }
 
-  .kizuna-drawer,
-  .kizuna-popover,
-  .kizuna-toast,
-  .kizuna-scroll-toast,
-  .kizuna-modal-panel,
-  .kizuna-sheet,
-  .kizuna-accordion,
-  .kizuna-row,
-  .kizuna-row::before,
   .kizuna-input,
   .btn-hanko,
   .btn-hanko-arrow,
