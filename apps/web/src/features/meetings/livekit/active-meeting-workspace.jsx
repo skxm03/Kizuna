@@ -25,6 +25,7 @@ import { VideoStage } from './video-stage';
 import { SideDrawer } from './side-drawer';
 import { MeetingControls } from './meeting-controls';
 import { useMeetingChat } from './use-meeting-chat';
+import { useCollaborativeNotes } from './use-collaborative-notes';
 import { classifyDisconnectReason } from './chat-state';
 
 const MEETING_SOUNDS = {
@@ -591,6 +592,7 @@ export function ActiveMeetingWorkspace({
   token,
   realtimeToken,
   currentUserId,
+  currentUserName,
   serverUrl,
   initialMedia,
   onMediaStateChange,
@@ -600,8 +602,6 @@ export function ActiveMeetingWorkspace({
   onRemoved,
   onRoomEnded,
   onRejoin,
-  minutesText,
-  onMinutesChange,
 }) {
   const isHost = participantRole === 'host';
   const [layoutMode, setLayoutMode] = useState('grid'); // 'grid' | 'sidebar' | 'focus'
@@ -622,6 +622,12 @@ export function ActiveMeetingWorkspace({
     () => meeting?.access_mode || 'open'
   );
   const [isUpdatingAccessMode, setIsUpdatingAccessMode] = useState(false);
+  const [notesMode, setNotesMode] = useState(
+    () => meeting?.notes_mode || 'host_only'
+  );
+  const [isUpdatingNotesMode, setIsUpdatingNotesMode] = useState(false);
+  const [noteEditors, setNoteEditors] = useState([]);
+  const [updatingNoteEditorIds, setUpdatingNoteEditorIds] = useState(() => new Set());
   const [pendingJoinRequests, setPendingJoinRequests] = useState([]);
   const [decidingRequestIds, setDecidingRequestIds] = useState(() => new Set());
   const [mutingIds, setMutingIds] = useState(() => new Set());
@@ -653,6 +659,7 @@ export function ActiveMeetingWorkspace({
   const onLeaveRoomRef = useRef(onLeaveRoom);
   const noticeTimersRef = useRef(new Map());
   const hostErrTimerRef = useRef(null);
+  const notesFrameRef = useRef(null);
 
   useEffect(() => {
     onRejoinRef.current = onRejoin;
@@ -691,6 +698,22 @@ export function ActiveMeetingWorkspace({
       setAccessMode(meeting.access_mode);
     }
   }, [meeting?.access_mode]);
+
+  useEffect(() => {
+    if (
+      meeting?.notes_mode === 'off' ||
+      meeting?.notes_mode === 'host_only' ||
+      meeting?.notes_mode === 'all'
+    ) {
+      setNotesMode(meeting.notes_mode);
+    }
+  }, [meeting?.notes_mode]);
+
+  useEffect(() => {
+    if (notesMode === 'off' && !isHost && activeDrawerTab === 'minutes') {
+      setActiveDrawerTab(null);
+    }
+  }, [notesMode, isHost, activeDrawerTab]);
 
   const loadPendingJoinRequests = useCallback(async () => {
     if (!isHost || !roomId) return;
@@ -800,6 +823,33 @@ export function ActiveMeetingWorkspace({
             setPendingJoinRequests([]);
           }
           break;
+        case 'notes_policy':
+          setNotesMode(ctrl.notesMode);
+          onMeetingUpdate?.((prev) =>
+            prev ? { ...prev, notes_mode: ctrl.notesMode } : prev
+          );
+          if (!isHost && ctrl.notesMode === 'off') {
+            pushControlNotice('notes_off', 'The host turned off meeting notes.');
+          }
+          break;
+        case 'notes_editor_updated':
+          if (ctrl.userId) {
+            setNoteEditors((prev) => {
+              const has = prev.includes(ctrl.userId);
+              if (ctrl.canEdit && !has) return [...prev, ctrl.userId];
+              if (!ctrl.canEdit && has) return prev.filter((id) => id !== ctrl.userId);
+              return prev;
+            });
+            if (!isHost && ctrl.userId === currentUserId) {
+              pushControlNotice(
+                ctrl.canEdit ? 'notes_granted' : 'notes_revoked',
+                ctrl.canEdit
+                  ? 'The host gave you permission to edit meeting notes.'
+                  : 'Your meeting notes access is now view-only.'
+              );
+            }
+          }
+          break;
         case 'join_requested':
           if (isHost && ctrl.userId) {
             setPendingJoinRequests((prev) => {
@@ -827,11 +877,15 @@ export function ActiveMeetingWorkspace({
           break;
       }
     },
-    [isHost, handlePolicySync, onMeetingUpdate, pushControlNotice, triggerEndedOnce, triggerRemovedOnce]
+    [isHost, currentUserId, handlePolicySync, onMeetingUpdate, pushControlNotice, triggerEndedOnce, triggerRemovedOnce]
   );
 
   const handleUnreadChatMessage = useCallback(() => {
     playMeetingSound('message');
+  }, []);
+
+  const handleNotesFrame = useCallback((frame) => {
+    notesFrameRef.current?.(frame);
   }, []);
 
   const chat = useMeetingChat({
@@ -842,6 +896,20 @@ export function ActiveMeetingWorkspace({
     enabled: !disconnectError,
     onControlEvent: handleControlEvent,
     onUnreadMessage: handleUnreadChatMessage,
+    onNotesFrame: handleNotesFrame,
+  });
+
+  const notes = useCollaborativeNotes({
+    roomId: meeting?.id || roomId,
+    isHost,
+    currentUserId,
+    currentUserName,
+    notesMode,
+    editors: noteEditors,
+    onSyncEditors: setNoteEditors,
+    wsStatus: chat.status,
+    sendFrame: chat.sendFrame,
+    notesFrameRef,
   });
 
   const handleMuteParticipant = useCallback(
@@ -960,6 +1028,67 @@ export function ActiveMeetingWorkspace({
     [accessMode, roomId, onMeetingUpdate, showHostActionError]
   );
 
+  const handleUpdateNotesMode = useCallback(
+    async (nextMode) => {
+      const prevMode = notesMode;
+      setHostActionError('');
+      setNotesMode(nextMode);
+      setIsUpdatingNotesMode(true);
+      try {
+        const res = await apiClient.patch(
+          `/api/v1/meetings/${encodeURIComponent(roomId)}/settings`,
+          { notes_mode: nextMode }
+        );
+        const updated = res.data?.meeting;
+        const resolved = updated?.notes_mode || nextMode;
+        setNotesMode(resolved);
+        if (updated) {
+          onMeetingUpdate?.(updated);
+        }
+      } catch (err) {
+        setNotesMode(prevMode);
+        showHostActionError(
+          err.response?.data?.message || 'Could not update notes setting.'
+        );
+      } finally {
+        setIsUpdatingNotesMode(false);
+      }
+    },
+    [notesMode, roomId, onMeetingUpdate, showHostActionError]
+  );
+
+  const handleToggleNoteEditor = useCallback(
+    async (targetUserId, nextCanEdit) => {
+      if (!targetUserId) return;
+      setHostActionError('');
+      setUpdatingNoteEditorIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetUserId);
+        return next;
+      });
+      try {
+        const url = `/api/v1/meetings/${encodeURIComponent(roomId)}/notes/editors/${encodeURIComponent(targetUserId)}`;
+        const res = nextCanEdit
+          ? await apiClient.put(url)
+          : await apiClient.delete(url);
+        if (Array.isArray(res.data?.editors)) {
+          setNoteEditors(res.data.editors);
+        }
+      } catch (err) {
+        showHostActionError(
+          err.response?.data?.message || 'Could not update notes editor permission.'
+        );
+      } finally {
+        setUpdatingNoteEditorIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetUserId);
+          return next;
+        });
+      }
+    },
+    [roomId, showHostActionError]
+  );
+
   const handleDecideJoinRequest = useCallback(
     async (targetUserId, decision) => {
       if (!targetUserId) return;
@@ -1056,6 +1185,7 @@ export function ActiveMeetingWorkspace({
     setIsEnding(true);
     playMeetingSound('leave');
     try {
+      await notes.flushSnapshot();
       await onEndMeetingForAll();
       setShowEndDialog(false);
     } catch (err) {
@@ -1065,11 +1195,12 @@ export function ActiveMeetingWorkspace({
     }
   };
 
-  const handleLeaveClick = useCallback((opts) => {
+  const handleLeaveClick = useCallback(async (opts) => {
     explicitLeaveRef.current = true;
     playMeetingSound('leave');
+    await notes.flushSnapshot();
     onLeaveRoomRef.current?.(opts);
-  }, []);
+  }, [notes]);
 
   const handleRoomConnected = useCallback(() => {
     autoRecoverAttemptedRef.current = false;
@@ -1387,6 +1518,7 @@ export function ActiveMeetingWorkspace({
           hostId={meeting?.host_id}
           isHost={isHost}
           currentUserId={currentUserId}
+          roomName={meeting?.room_name || roomId}
           pinnedIdentity={pinnedIdentity}
           onTogglePin={handleTogglePin}
           onCopyInviteLink={handleCopyLink}
@@ -1395,20 +1527,25 @@ export function ActiveMeetingWorkspace({
           isUpdatingScreenShare={isUpdatingScreenShare}
           accessMode={accessMode}
           isUpdatingAccessMode={isUpdatingAccessMode}
+          notesMode={notesMode}
+          isUpdatingNotesMode={isUpdatingNotesMode}
+          noteEditors={noteEditors}
+          updatingNoteEditorIds={updatingNoteEditorIds}
           pendingJoinRequests={pendingJoinRequests}
           decidingRequestIds={decidingRequestIds}
           hostActionError={hostActionError}
           mutingIds={mutingIds}
           onToggleScreenSharePolicy={handleToggleScreenSharePolicy}
           onToggleAccessMode={handleToggleAccessMode}
+          onUpdateNotesMode={handleUpdateNotesMode}
+          onToggleNoteEditor={handleToggleNoteEditor}
           onDecideJoinRequest={handleDecideJoinRequest}
           onMuteParticipant={handleMuteParticipant}
           onRequestRemoveParticipant={handleRequestRemoveParticipant}
           chat={chat}
           chatDraft={chatDraft}
           onChatDraftChange={setChatDraft}
-          minutesText={minutesText}
-          onMinutesChange={onMinutesChange}
+          notes={notes}
         />
       </div>
 
@@ -1417,6 +1554,7 @@ export function ActiveMeetingWorkspace({
         isHost={isHost}
         canShareScreen={allowScreenShare}
         hasActiveShare={hasActiveShare}
+        showNotesButton={notesMode !== 'off' || isHost}
         unreadChatCount={chat.unreadCount}
         pendingJoinCount={isHost ? pendingJoinRequests.length : 0}
         layoutMode={layoutMode}

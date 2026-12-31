@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   useConnectionQualityIndicator,
   useParticipants,
@@ -11,8 +11,11 @@ import {
   MessageSquare,
   MicOff,
   MonitorUp,
+  MoreHorizontal,
+  Pencil,
   Pin,
   PinOff,
+  Search,
   Send,
   UserX,
   Users,
@@ -21,7 +24,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { AnimatedCheck } from '@/components/ui/enso-loader';
+import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
 import {
   getParticipantInitials,
   getParticipantTone,
@@ -29,17 +32,52 @@ import {
 } from './stage-layout';
 import { MAX_CHAT_LENGTH, formatChatTime } from './chat-state';
 
+const CollaborativeNotesEditor = lazy(() =>
+  import('./collaborative-notes-editor').then((m) => ({
+    default: m.CollaborativeNotesEditor,
+  }))
+);
+
 function ParticipantRow({
   participant,
   hostId,
   isHost,
   isPinned,
   isMuting,
+  showNoteEditorToggle,
+  isNoteEditor,
+  isUpdatingNoteEditor,
+  isMenuOpen,
+  onToggleMenu,
+  onCloseMenu,
   onTogglePin,
+  onToggleNoteEditor,
   onMuteParticipant,
   onRequestRemoveParticipant,
 }) {
   const { quality } = useConnectionQualityIndicator({ participant });
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!isMenuOpen) return undefined;
+    const handlePointerDown = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        onCloseMenu();
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCloseMenu();
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMenuOpen, onCloseMenu]);
 
   const role = resolveParticipantRole(participant.identity, hostId);
   const displayName = participant.name || participant.identity || 'Participant';
@@ -48,7 +86,7 @@ function ParticipantRow({
   const canModerate = isHost && !participant.isLocal && role !== 'host';
 
   return (
-    <div className="group flex items-center justify-between gap-2 py-2.5">
+    <div className="flex items-center justify-between gap-2 py-2.5">
       <div className="flex min-w-0 items-center gap-2.5">
         <div
           style={
@@ -75,6 +113,12 @@ function ParticipantRow({
                 Host
               </span>
             )}
+            {isPinned && (
+              <Pin
+                className="h-3 w-3 shrink-0 text-[var(--ink2)]"
+                aria-label="Pinned to stage"
+              />
+            )}
           </div>
           {participant.isScreenShareEnabled && (
             <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--ink2)]">
@@ -85,67 +129,121 @@ function ParticipantRow({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5 text-[var(--ink2)]">
-        {quality === ConnectionQuality.Lost ? (
-          <WifiOff className="h-3.5 w-3.5 text-[var(--err)]" title="Connection lost" />
-        ) : quality === ConnectionQuality.Poor ? (
-          <WifiLow className="h-3.5 w-3.5 text-[var(--warn)]" title="Weak connection" />
-        ) : null}
+      <div className="flex shrink-0 items-center gap-2 text-[var(--ink2)]">
+        <div className="flex items-center gap-1.5">
+          {quality === ConnectionQuality.Lost ? (
+            <WifiOff className="h-3.5 w-3.5 text-[var(--err)]" title="Connection lost" />
+          ) : quality === ConnectionQuality.Poor ? (
+            <WifiLow className="h-3.5 w-3.5 text-[var(--warn)]" title="Weak connection" />
+          ) : null}
 
-        {!participant.isMicrophoneEnabled && (
-          <MicOff className="h-3.5 w-3.5 text-[var(--red-text)]" aria-label="Mic muted" />
-        )}
-
-        {!participant.isCameraEnabled && (
-          <VideoOff className="h-3.5 w-3.5 text-[var(--ink2)]/70" aria-label="Camera off" />
-        )}
-
-        <button
-          type="button"
-          onClick={() => onTogglePin(participant.identity)}
-          className={`flex h-9 w-9 cursor-pointer items-center justify-center transition-[opacity,background-color,color] md:h-7 md:w-7 ${
-            isPinned
-              ? 'bg-[var(--s2)] text-[var(--ink)] opacity-100'
-              : 'bg-transparent text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)] [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:focus-visible:opacity-100'
-          }`}
-          title={isPinned ? 'Unpin from stage' : 'Pin to stage'}
-          aria-label={isPinned ? `Unpin ${displayName}` : `Pin ${displayName}`}
-        >
-          {isPinned ? (
-            <PinOff className="h-3.5 w-3.5" />
-          ) : (
-            <Pin className="h-3.5 w-3.5" />
+          {!participant.isMicrophoneEnabled && (
+            <MicOff className="h-3.5 w-3.5 text-[var(--red-text)]" aria-label="Mic muted" />
           )}
-        </button>
 
-        {canModerate && (
-          <>
-            <button
-              type="button"
-              disabled={!participant.isMicrophoneEnabled || isMuting}
-              onClick={() => onMuteParticipant?.(participant)}
-              className="flex h-9 w-9 cursor-pointer items-center justify-center bg-transparent text-[var(--ink2)] transition-[opacity,background-color,color] hover:bg-[var(--s1)] hover:text-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-35 md:h-7 md:w-7 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:focus-visible:opacity-100"
-              title={
-                participant.isMicrophoneEnabled
-                  ? `Mute ${displayName}`
-                  : `${displayName} is already muted`
-              }
-              aria-label={`Mute ${displayName}`}
-            >
-              <MicOff className="h-3.5 w-3.5" />
-            </button>
+          {!participant.isCameraEnabled && (
+            <VideoOff className="h-3.5 w-3.5 text-[var(--ink2)]/70" aria-label="Camera off" />
+          )}
+        </div>
 
-            <button
-              type="button"
-              onClick={() => onRequestRemoveParticipant?.(participant)}
-              className="flex h-9 w-9 cursor-pointer items-center justify-center bg-transparent text-[var(--ink2)] transition-[opacity,background-color,color] hover:bg-[var(--s1)] hover:text-[var(--red-text)] md:h-7 md:w-7 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:focus-visible:opacity-100"
-              title={`Remove ${displayName}`}
-              aria-label={`Remove ${displayName}`}
+        <div ref={menuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => onToggleMenu(participant.identity)}
+            className={`flex h-8 w-8 cursor-pointer items-center justify-center transition-colors md:h-7 md:w-7 ${
+              isMenuOpen
+                ? 'bg-[var(--s2)] text-[var(--ink)]'
+                : 'bg-transparent text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)]'
+            }`}
+            aria-label={`Actions for ${displayName}`}
+            aria-expanded={isMenuOpen}
+            aria-haspopup="menu"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+
+          {isMenuOpen && (
+            <div
+              role="menu"
+              className="absolute right-0 top-full z-30 mt-1 w-44 border border-[var(--rule-strong)] bg-[var(--bg)] py-1 shadow-lg"
             >
-              <UserX className="h-3.5 w-3.5" />
-            </button>
-          </>
-        )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onTogglePin(participant.identity);
+                  onCloseMenu();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)]"
+              >
+                {isPinned ? (
+                  <>
+                    <PinOff className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                    <span>Unpin from stage</span>
+                  </>
+                ) : (
+                  <>
+                    <Pin className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                    <span>Pin to stage</span>
+                  </>
+                )}
+              </button>
+
+              {canModerate && (
+                <>
+                  {showNoteEditorToggle && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isUpdatingNoteEditor}
+                      onClick={() => {
+                        onToggleNoteEditor?.(participant.identity, !isNoteEditor);
+                        onCloseMenu();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Pencil className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                      <span>
+                        {isNoteEditor ? 'Revoke notes edit' : 'Allow notes edit'}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!participant.isMicrophoneEnabled || isMuting}
+                    onClick={() => {
+                      onMuteParticipant?.(participant);
+                      onCloseMenu();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <MicOff className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                    <span>
+                      {participant.isMicrophoneEnabled ? 'Mute mic' : 'Already muted'}
+                    </span>
+                  </button>
+
+                  <div className="my-1 border-t border-[var(--rule)]" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onRequestRemoveParticipant?.(participant);
+                      onCloseMenu();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-[var(--red-text)] transition-colors hover:bg-[var(--s1)]"
+                  >
+                    <UserX className="h-3.5 w-3.5" />
+                    <span>Remove</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -162,17 +260,22 @@ function PeoplePanel({
   isUpdatingScreenShare = false,
   accessMode = 'open',
   isUpdatingAccessMode = false,
+  notesMode = 'host_only',
+  noteEditors = [],
+  updatingNoteEditorIds,
   pendingJoinRequests = [],
   decidingRequestIds,
   hostActionError = '',
   mutingIds,
   onToggleScreenSharePolicy,
   onToggleAccessMode,
+  onToggleNoteEditor,
   onDecideJoinRequest,
   onMuteParticipant,
   onRequestRemoveParticipant,
 }) {
   const participants = useParticipants();
+  const [openMenuId, setOpenMenuId] = useState(null);
 
   const sorted = useMemo(() => {
     return [...participants].sort((a, b) => {
@@ -307,12 +410,228 @@ function PeoplePanel({
             isHost={isHost}
             isPinned={pinnedIdentity === participant.identity}
             isMuting={Boolean(mutingIds?.has(participant.identity))}
+            showNoteEditorToggle={notesMode === 'host_only'}
+            isNoteEditor={noteEditors.includes(participant.identity)}
+            isUpdatingNoteEditor={Boolean(updatingNoteEditorIds?.has(participant.identity))}
+            isMenuOpen={openMenuId === participant.identity}
+            onToggleMenu={(id) =>
+              setOpenMenuId((prev) => (prev === id ? null : id))
+            }
+            onCloseMenu={() => setOpenMenuId(null)}
             onTogglePin={onTogglePin}
+            onToggleNoteEditor={onToggleNoteEditor}
             onMuteParticipant={onMuteParticipant}
             onRequestRemoveParticipant={onRequestRemoveParticipant}
           />
         ))}
       </div>
+    </div>
+  );
+}
+
+function NotesHostControls({
+  hostId,
+  notesMode,
+  isUpdatingNotesMode,
+  noteEditors,
+  updatingNoteEditorIds,
+  hostActionError,
+  onUpdateNotesMode,
+  onToggleNoteEditor,
+}) {
+  const participants = useParticipants();
+  const [query, setQuery] = useState('');
+  const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const pickerRef = useRef(null);
+
+  useEffect(() => {
+    if (!isPickerOpen) return undefined;
+    const handlePointerDown = (e) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target)) {
+        setIsPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setIsPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isPickerOpen]);
+
+  const attendees = useMemo(() => {
+    return participants
+      .filter((p) => !p.isLocal && p.identity !== hostId)
+      .sort((a, b) => {
+        const aName = (a.name || a.identity || '').toLowerCase();
+        const bName = (b.name || b.identity || '').toLowerCase();
+        return aName.localeCompare(bName);
+      });
+  }, [participants, hostId]);
+
+  const grantedAttendees = useMemo(
+    () => attendees.filter((p) => noteEditors.includes(p.identity)),
+    [attendees, noteEditors]
+  );
+
+  const filteredCandidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return attendees.filter((p) => {
+      if (noteEditors.includes(p.identity)) return false;
+      if (!q) return true;
+      const name = (p.name || p.identity || '').toLowerCase();
+      return name.includes(q);
+    });
+  }, [attendees, noteEditors, query]);
+
+  return (
+    <div className="border-b border-[var(--rule)] px-4 py-2.5">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-xs text-[var(--ink2)]">Editing</span>
+        <div
+          className="inline-flex border border-[var(--rule)]"
+          role="group"
+          aria-label="Meeting notes editing access"
+        >
+          {[
+            { id: 'off', label: 'Off' },
+            { id: 'host_only', label: 'Host' },
+            { id: 'all', label: 'All' },
+          ].map((opt) => {
+            const active = notesMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={isUpdatingNotesMode}
+                onClick={() => onUpdateNotesMode?.(opt.id)}
+                className={`cursor-pointer px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                  active
+                    ? 'bg-[var(--ink)] text-[var(--bg)]'
+                    : 'bg-transparent text-[var(--ink2)] hover:bg-[var(--s1)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {notesMode === 'host_only' && (
+        <div className="mt-2.5 space-y-2">
+          {grantedAttendees.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {grantedAttendees.map((p) => {
+                const name = p.name || p.identity || 'Participant';
+                const busy = Boolean(updatingNoteEditorIds?.has(p.identity));
+                return (
+                  <span
+                    key={p.identity}
+                    className="inline-flex max-w-full items-center gap-1 border border-[var(--rule)] bg-[var(--s1)] py-0.5 pl-2 pr-1 text-[11px] text-[var(--ink)]"
+                  >
+                    <span className="truncate">{name}</span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onToggleNoteEditor?.(p.identity, false)}
+                      className="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center text-[var(--ink2)] transition-colors hover:text-[var(--red-text)] disabled:opacity-40"
+                      aria-label={`Remove ${name} from note editors`}
+                      title={`Revoke notes edit from ${name}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          <div ref={pickerRef} className="relative">
+            <div className="flex items-center gap-2 border border-[var(--rule)] bg-[var(--bg)] px-2.5 transition-colors focus-within:border-[var(--rule-strong)]">
+              <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink2)]" />
+              <input
+                type="text"
+                value={query}
+                onFocus={() => setIsPickerOpen(true)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setIsPickerOpen(true);
+                }}
+                placeholder="Add editor by name..."
+                aria-label="Add note editor by name"
+                className="kizuna-notes-search h-8 w-full bg-transparent text-xs text-[var(--ink)] placeholder:text-[var(--ink2)]/70 focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="cursor-pointer text-[var(--ink2)] hover:text-[var(--ink)]"
+                  aria-label="Clear search"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            {isPickerOpen && (
+              <div
+                role="listbox"
+                aria-label="Participants"
+                className="absolute left-0 right-0 top-full z-30 mt-1 max-h-44 divide-y divide-[var(--rule)] overflow-y-auto border border-[var(--rule-strong)] bg-[var(--bg)] shadow-lg"
+              >
+                {attendees.length === 0 ? (
+                  <p className="px-3 py-2.5 text-[11px] text-[var(--ink2)]">
+                    No other participants in the call yet.
+                  </p>
+                ) : filteredCandidates.length === 0 ? (
+                  <p className="px-3 py-2.5 text-[11px] text-[var(--ink2)]">
+                    {query.trim()
+                      ? 'No matching participants.'
+                      : 'Everyone in the call can already edit.'}
+                  </p>
+                ) : (
+                  filteredCandidates.map((p) => {
+                    const name = p.name || p.identity || 'Participant';
+                    const busy = Boolean(updatingNoteEditorIds?.has(p.identity));
+                    return (
+                      <button
+                        key={p.identity}
+                        type="button"
+                        role="option"
+                        disabled={busy}
+                        onClick={() => {
+                          onToggleNoteEditor?.(p.identity, true);
+                          setQuery('');
+                          setIsPickerOpen(false);
+                        }}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--s1)] disabled:opacity-40"
+                      >
+                        <span className="truncate">{name}</span>
+                        <span className="shrink-0 text-[11px] text-[var(--ink2)]">
+                          Add
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {hostActionError && (
+        <div className="mt-2 text-[11px] text-[var(--err)]">
+          {hostActionError}
+        </div>
+      )}
     </div>
   );
 }
@@ -487,6 +806,7 @@ export function SideDrawer({
   hostId,
   isHost = false,
   currentUserId,
+  roomName,
   pinnedIdentity,
   onTogglePin,
   onCopyInviteLink,
@@ -495,22 +815,37 @@ export function SideDrawer({
   isUpdatingScreenShare = false,
   accessMode = 'open',
   isUpdatingAccessMode = false,
+  notesMode = 'host_only',
+  isUpdatingNotesMode = false,
+  noteEditors = [],
+  updatingNoteEditorIds,
   pendingJoinRequests = [],
   decidingRequestIds,
   hostActionError = '',
   mutingIds,
   onToggleScreenSharePolicy,
   onToggleAccessMode,
+  onUpdateNotesMode,
+  onToggleNoteEditor,
   onDecideJoinRequest,
   onMuteParticipant,
   onRequestRemoveParticipant,
   chat,
   chatDraft = '',
   onChatDraftChange,
-  minutesText,
-  onMinutesChange,
+  notes,
 }) {
-  const [copiedMinutes, setCopiedMinutes] = useState(false);
+  const [notesWidth, setNotesWidth] = useState(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('kizuna_notes_drawer_width_v1'));
+      if (Number.isFinite(saved) && saved >= 320 && saved <= 720) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+  const [isResizing, setIsResizing] = useState(false);
+  const resizeOriginRef = useRef({ startX: 0, startWidth: 384 });
 
   useEffect(() => {
     if (!activeTab || disableEscape) return undefined;
@@ -523,10 +858,53 @@ export function SideDrawer({
 
   if (!activeTab) return null;
 
+  const isNotesResizable = activeTab === 'minutes';
+
+  const handleResizePointerDown = (e) => {
+    if (e.button !== 0) return;
+    const aside = e.currentTarget.parentElement;
+    const currentWidth = aside ? aside.getBoundingClientRect().width : 384;
+    resizeOriginRef.current = { startX: e.clientX, startWidth: currentWidth };
+    setIsResizing(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    e.preventDefault();
+  };
+
+  const handleResizePointerMove = (e) => {
+    if (!isResizing) return;
+    const delta = resizeOriginRef.current.startX - e.clientX;
+    const maxW = Math.min(720, Math.round(window.innerWidth * 0.65));
+    const next = Math.max(320, Math.min(maxW, Math.round(resizeOriginRef.current.startWidth + delta)));
+    setNotesWidth(next);
+  };
+
+  const handleResizePointerUp = (e) => {
+    if (!isResizing) return;
+    setIsResizing(false);
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    if (notesWidth) {
+      try {
+        window.localStorage.setItem('kizuna_notes_drawer_width_v1', String(notesWidth));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
+
+  const handleResetWidth = () => {
+    setNotesWidth(null);
+    try {
+      window.localStorage.removeItem('kizuna_notes_drawer_width_v1');
+    } catch {
+      // ignore
+    }
+  };
+
+  const showNotesTab = notesMode !== 'off' || isHost;
   const tabs = [
     { id: 'people', label: 'People', icon: Users },
     { id: 'chat', label: 'Chat', icon: MessageSquare, badge: chat?.unreadCount || 0 },
-    { id: 'minutes', label: 'Notes', icon: FileText },
+    ...(showNotesTab ? [{ id: 'minutes', label: 'Notes', icon: FileText }] : []),
   ];
   const activeTabIndex = Math.max(
     0,
@@ -536,8 +914,33 @@ export function SideDrawer({
   return (
     <aside
       aria-label="Meeting side panel"
-      className="kizuna-drawer fixed inset-0 z-40 flex h-dvh flex-col bg-[var(--bg)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:static md:inset-auto md:z-auto md:h-auto md:w-80 md:shrink-0 md:border-l md:border-[var(--rule)] md:pt-0 md:pb-0 lg:w-96"
+      style={
+        isNotesResizable && notesWidth
+          ? { '--kizuna-notes-w': `${notesWidth}px` }
+          : undefined
+      }
+      className={`kizuna-drawer fixed inset-0 z-40 flex h-dvh flex-col bg-[var(--bg)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:relative md:inset-auto md:z-auto md:h-auto md:shrink-0 md:border-l md:border-[var(--rule)] md:pt-0 md:pb-0 ${
+        isNotesResizable && notesWidth
+          ? 'md:w-[var(--kizuna-notes-w)]'
+          : 'md:w-80 lg:w-96'
+      } ${isResizing ? 'select-none' : ''}`}
     >
+      {isNotesResizable && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize notes panel"
+          title="Drag to resize (double-click to reset)"
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={handleResizePointerUp}
+          onPointerCancel={handleResizePointerUp}
+          onDoubleClick={handleResetWidth}
+          className={`hidden md:block absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize transition-colors ${
+            isResizing ? 'bg-[var(--rule-strong)]/50' : 'hover:bg-[var(--rule-strong)]/35'
+          }`}
+        />
+      )}
       <div className="flex items-center justify-between border-b border-[var(--rule)]">
         {/* Desktop: single clean panel title (tabs live in the bottom dock) */}
         <h2 className="hidden px-4 py-3 font-ui text-sm font-medium text-[var(--ink)] md:block">
@@ -545,7 +948,11 @@ export function SideDrawer({
         </h2>
 
         {/* Mobile overlay: tab switcher inside full-screen sheet */}
-        <div className="relative grid flex-1 grid-cols-3 md:hidden">
+        <div
+          className={`relative grid flex-1 md:hidden ${
+            tabs.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+          }`}
+        >
           {tabs.map(({ id, label, icon: Icon, badge }) => (
             <button
               key={id}
@@ -568,8 +975,11 @@ export function SideDrawer({
           ))}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute bottom-0 left-0 h-[2px] w-1/3 bg-[var(--red)] transition-transform duration-200 ease-[var(--ease-out)]"
-            style={{ transform: `translateX(${activeTabIndex * 100}%)` }}
+            className="pointer-events-none absolute bottom-0 left-0 h-[2px] bg-[var(--red)] transition-transform duration-200 ease-[var(--ease-out)]"
+            style={{
+              width: `${100 / tabs.length}%`,
+              transform: `translateX(${activeTabIndex * 100}%)`,
+            }}
           />
         </div>
 
@@ -596,12 +1006,16 @@ export function SideDrawer({
           isUpdatingScreenShare={isUpdatingScreenShare}
           accessMode={accessMode}
           isUpdatingAccessMode={isUpdatingAccessMode}
+          notesMode={notesMode}
+          noteEditors={noteEditors}
+          updatingNoteEditorIds={updatingNoteEditorIds}
           pendingJoinRequests={pendingJoinRequests}
           decidingRequestIds={decidingRequestIds}
           hostActionError={hostActionError}
           mutingIds={mutingIds}
           onToggleScreenSharePolicy={onToggleScreenSharePolicy}
           onToggleAccessMode={onToggleAccessMode}
+          onToggleNoteEditor={onToggleNoteEditor}
           onDecideJoinRequest={onDecideJoinRequest}
           onMuteParticipant={onMuteParticipant}
           onRequestRemoveParticipant={onRequestRemoveParticipant}
@@ -618,32 +1032,50 @@ export function SideDrawer({
       )}
 
       {activeTab === 'minutes' && (
-        <div className="flex flex-1 flex-col overflow-hidden p-4">
-          <div className="mb-2 flex items-center justify-between pb-1">
-            <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(minutesText).catch(() => {});
-                setCopiedMinutes(true);
-                window.setTimeout(() => setCopiedMinutes(false), 2000);
-              }}
-              className="flex cursor-pointer items-center gap-1 bg-[var(--s1)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
+        <div className="flex min-h-0 flex-1 flex-col">
+          {isHost && (
+            <NotesHostControls
+              hostId={hostId}
+              notesMode={notesMode}
+              isUpdatingNotesMode={isUpdatingNotesMode}
+              noteEditors={noteEditors}
+              updatingNoteEditorIds={updatingNoteEditorIds}
+              hostActionError={hostActionError}
+              onUpdateNotesMode={onUpdateNotesMode}
+              onToggleNoteEditor={onToggleNoteEditor}
+            />
+          )}
+
+          {notesMode === 'off' ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+              <p className="font-ui text-sm font-medium text-[var(--ink)]">
+                Notes are turned off
+              </p>
+              <p className="font-ui text-xs leading-relaxed text-[var(--ink2)]">
+                Switch editing to Host or All above to resume. Previous notes stay saved.
+              </p>
+            </div>
+          ) : (
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center">
+                  <EnsoLoader size="sm" label="Loading editor..." />
+                </div>
+              }
             >
-              {copiedMinutes ? (
-                <AnimatedCheck className="h-3 w-3 text-[var(--ok)]" />
-              ) : (
-                <Copy className="h-3 w-3 text-[var(--ink2)]" />
-              )}
-              <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
-            </button>
-          </div>
-          <textarea
-            value={minutesText}
-            onChange={(e) => onMinutesChange(e.target.value)}
-            className="w-full flex-1 resize-none border border-transparent bg-[var(--s1)] p-3 font-ui text-base leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink2)] transition-colors focus:border-[var(--rule-strong)] focus:outline-none md:text-xs"
-            placeholder="Write meeting notes"
-          />
+              <CollaborativeNotesEditor
+                ydoc={notes.ydoc}
+                provider={notes.provider}
+                canEdit={notes.canEdit}
+                isLoaded={notes.isLoaded}
+                saveState={notes.saveState}
+                collaboratorCount={notes.collaboratorCount}
+                cursorUser={notes.cursorUser}
+                roomName={roomName}
+                registerMarkdownSerializer={notes.registerMarkdownSerializer}
+              />
+            </Suspense>
+          )}
         </div>
       )}
     </aside>

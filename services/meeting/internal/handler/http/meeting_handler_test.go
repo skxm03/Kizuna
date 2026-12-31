@@ -750,3 +750,334 @@ func TestMeetingHandler_AccessModeAndJoinApproval(t *testing.T) {
 		t.Errorf("expected code join_denied, got %q", denyBody.Code)
 	}
 }
+
+func TestMeetingHandler_NotesLifecycleAndPermissions(t *testing.T) {
+	router, _, jwtSecret := setupTestServer()
+	hostID := "11111111-1111-4111-8111-111111111111"
+	attendeeID := "22222222-2222-4222-8222-222222222222"
+	hostCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(hostID, jwtSecret)}
+	attendeeCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(attendeeID, jwtSecret)}
+
+	doReq := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		var r io.Reader
+		if body != "" {
+			r = bytes.NewBufferString(body)
+		}
+		req := httptest.NewRequest(method, path, r)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Kizuna-Client", "web")
+		req.AddCookie(cookie)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. Create meeting defaults to notes_mode="host_only"
+	rrCreate := doReq(http.MethodPost, "/api/v1/meetings", `{"title":"Design Review"}`, hostCookie)
+	if rrCreate.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var created struct {
+		Meeting struct {
+			RoomName  string `json:"room_name"`
+			NotesMode string `json:"notes_mode"`
+		} `json:"meeting"`
+	}
+	_ = json.NewDecoder(rrCreate.Body).Decode(&created)
+	if created.Meeting.NotesMode != "host_only" {
+		t.Fatalf("expected default notes_mode=host_only, got %q", created.Meeting.NotesMode)
+	}
+	slug := created.Meeting.RoomName
+
+	// Scheduled meeting rejects writes before activation (409) and non-participants cannot read (403)
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"yjs_state_b64":"AQID","content_markdown":"early"}`, hostCookie); rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 meeting_not_active before start, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodGet, "/api/v1/meetings/"+slug+"/notes", "", attendeeCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-participant GET /notes, got %d", rr.Code)
+	}
+
+	// Host and attendee join so meeting is active and attendee is a verified participant
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+slug+"/join", `{"name":"Host"}`, hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("host join failed: %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+slug+"/join", `{"name":"Attendee"}`, attendeeCookie); rr.Code != http.StatusOK {
+		t.Fatalf("attendee join failed: %d", rr.Code)
+	}
+
+	// 2. Host can save notes; attendee is read-only (403)
+	rrSaveHost := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"yjs_state_b64":"AQID","content_markdown":"# Agenda\n- Ship Phase 1"}`, hostCookie)
+	if rrSaveHost.Code != http.StatusOK {
+		t.Fatalf("host save notes failed: %d %s", rrSaveHost.Code, rrSaveHost.Body.String())
+	}
+	rrSaveAtt := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"yjs_state_b64":"AQID","content_markdown":"hijack"}`, attendeeCookie)
+	if rrSaveAtt.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for attendee in host_only mode, got %d", rrSaveAtt.Code)
+	}
+
+	// Attendee can read notes with can_edit=false
+	rrGetAtt := doReq(http.MethodGet, "/api/v1/meetings/"+slug+"/notes", "", attendeeCookie)
+	if rrGetAtt.Code != http.StatusOK {
+		t.Fatalf("attendee get notes failed: %d", rrGetAtt.Code)
+	}
+	var notesResp struct {
+		Notes struct {
+			NotesMode       string   `json:"notes_mode"`
+			CanEdit         bool     `json:"can_edit"`
+			Editors         []string `json:"editors"`
+			YjsStateB64     string   `json:"yjs_state_b64"`
+			ContentMarkdown string   `json:"content_markdown"`
+		} `json:"notes"`
+	}
+	_ = json.NewDecoder(rrGetAtt.Body).Decode(&notesResp)
+	if notesResp.Notes.CanEdit || notesResp.Notes.YjsStateB64 != "AQID" || !strings.Contains(notesResp.Notes.ContentMarkdown, "Ship Phase 1") {
+		t.Fatalf("unexpected attendee notes view: %+v", notesResp.Notes)
+	}
+
+	// 3. Host grants attendee edit permission -> attendee can now save; revoke blocks again
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes/editors/"+attendeeID, "", hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("grant editor failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"yjs_state_b64":"BAUG","content_markdown":"# Agenda\n- Added by attendee"}`, attendeeCookie); rr.Code != http.StatusOK {
+		t.Fatalf("granted attendee save failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodDelete, "/api/v1/meetings/"+slug+"/notes/editors/"+attendeeID, "", hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("revoke editor failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"yjs_state_b64":"BAUG","content_markdown":"nope"}`, attendeeCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 after revoke, got %d", rr.Code)
+	}
+
+	// 4. Host switches notes_mode to "all" -> attendee can edit without explicit grant
+	if rr := doReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{"notes_mode":"all"}`, hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("set notes_mode=all failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"yjs_state_b64":"Bwg=","content_markdown":"# Open Notes"}`, attendeeCookie); rr.Code != http.StatusOK {
+		t.Fatalf("attendee save in all mode failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 5. Host turns notes "off" -> non-host sees disabled view with no leaked content; saves return 403
+	if rr := doReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{"notes_mode":"off"}`, hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("set notes_mode=off failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rrOffAtt := doReq(http.MethodGet, "/api/v1/meetings/"+slug+"/notes", "", attendeeCookie)
+	var offResp struct {
+		Notes struct {
+			NotesMode       string `json:"notes_mode"`
+			CanEdit         bool   `json:"can_edit"`
+			ContentMarkdown string `json:"content_markdown"`
+		} `json:"notes"`
+	}
+	_ = json.NewDecoder(rrOffAtt.Body).Decode(&offResp)
+	if offResp.Notes.NotesMode != "off" || offResp.Notes.CanEdit || offResp.Notes.ContentMarkdown != "" {
+		t.Fatalf("expected hidden notes when off for attendee, got %+v", offResp.Notes)
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"content_markdown":"blocked"}`, hostCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 notes_disabled when saving while off, got %d", rr.Code)
+	}
+
+	// 6. Re-enable and end meeting -> notes remain readable (can_edit=false) but immutable (410)
+	if rr := doReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{"notes_mode":"host_only"}`, hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("re-enable notes failed: %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+slug+"/end", "", hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("end meeting failed: %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"content_markdown":"after end"}`, hostCookie); rr.Code != http.StatusGone {
+		t.Fatalf("expected 410 meeting_ended after end, got %d", rr.Code)
+	}
+	rrEndedGet := doReq(http.MethodGet, "/api/v1/meetings/"+slug+"/notes", "", attendeeCookie)
+	var endedResp struct {
+		Notes struct {
+			CanEdit         bool   `json:"can_edit"`
+			ContentMarkdown string `json:"content_markdown"`
+		} `json:"notes"`
+	}
+	_ = json.NewDecoder(rrEndedGet.Body).Decode(&endedResp)
+	if endedResp.Notes.CanEdit || endedResp.Notes.ContentMarkdown != "# Open Notes" {
+		t.Fatalf("expected read-only preserved notes after end, got %+v", endedResp.Notes)
+	}
+}
+
+func TestMeetingHandler_NotesAuthorizationAndValidation(t *testing.T) {
+	router, _, jwtSecret := setupTestServer()
+	hostID := "11111111-1111-4111-8111-111111111111"
+	attendeeID := "22222222-2222-4222-8222-222222222222"
+	removedID := "33333333-3333-4333-8333-333333333333"
+	hostCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(hostID, jwtSecret)}
+	attendeeCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(attendeeID, jwtSecret)}
+	removedCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(removedID, jwtSecret)}
+
+	doReq := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		var r io.Reader
+		if body != "" {
+			r = bytes.NewBufferString(body)
+		}
+		req := httptest.NewRequest(method, path, r)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Kizuna-Client", "web")
+		req.AddCookie(cookie)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Invalid notes_mode rejected on create
+	if rr := doReq(http.MethodPost, "/api/v1/meetings", `{"title":"Bad Mode","notes_mode":"chaos"}`, hostCookie); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid create notes_mode, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	rrCreate := doReq(http.MethodPost, "/api/v1/meetings", `{"title":"Security Check","notes_mode":"all"}`, hostCookie)
+	if rrCreate.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var created struct {
+		Meeting struct {
+			RoomName string `json:"room_name"`
+		} `json:"meeting"`
+	}
+	_ = json.NewDecoder(rrCreate.Body).Decode(&created)
+	slug := created.Meeting.RoomName
+
+	// Non-host cannot change notes_mode or grant/revoke note editors
+	if rr := doReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{"notes_mode":"off"}`, attendeeCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when attendee updates notes_mode, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes/editors/"+removedID, "", attendeeCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when attendee grants note editor, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodDelete, "/api/v1/meetings/"+slug+"/notes/editors/"+removedID, "", attendeeCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when attendee revokes note editor, got %d", rr.Code)
+	}
+
+	// Host sending invalid notes_mode on PATCH /settings returns 400
+	if rr := doReq(http.MethodPatch, "/api/v1/meetings/"+slug+"/settings", `{"notes_mode":"invalid"}`, hostCookie); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid PATCH notes_mode, got %d", rr.Code)
+	}
+
+	// Host granting editor to a malformed non-UUID userId returns 400 invalid_input (never reaches Postgres UUID cast)
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes/editors/not-a-uuid", "", hostCookie); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-UUID editor userId, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// Invalid base64 yjs_state_b64 returns 400; oversized (>512KB) yjs_state returns 400/413
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"yjs_state_b64":"!!!not-base64!!!"}`, hostCookie); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid base64 yjs_state_b64, got %d", rr.Code)
+	}
+	oversizedB64 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{'a'}, 600*1024))
+	rrOversized := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"yjs_state_b64":"`+oversizedB64+`"}`, hostCookie)
+	if rrOversized.Code != http.StatusBadRequest && rrOversized.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 400 or 413 for oversized yjs_state_b64, got %d", rrOversized.Code)
+	}
+
+	// Start meeting, verify outsider (never joined) is blocked from GET/PUT even in "all" mode
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+slug+"/join", `{"name":"Host"}`, hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("host join failed: %d", rr.Code)
+	}
+	outsiderID := "44444444-4444-4444-8444-444444444444"
+	outsiderCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(outsiderID, jwtSecret)}
+	if rr := doReq(http.MethodGet, "/api/v1/meetings/"+slug+"/notes", "", outsiderCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 IDOR block for outsider GET /notes, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"content_markdown":"idor"}`, outsiderCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 IDOR block for outsider PUT /notes in all mode, got %d", rr.Code)
+	}
+
+	// Remove a participant, verify removed user cannot read or save notes
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+slug+"/join", `{"name":"Host"}`, hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("host join failed: %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+slug+"/participants/"+removedID+"/remove", "", hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("remove participant failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodGet, "/api/v1/meetings/"+slug+"/notes", "", removedCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for removed user GET /notes, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPut, "/api/v1/meetings/"+slug+"/notes", `{"content_markdown":"sneaky"}`, removedCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for removed user PUT /notes, got %d", rr.Code)
+	}
+}
+
+func TestMeetingHandler_CaseInsensitiveRoomCodeAndScheduledCancellation(t *testing.T) {
+	router, _, jwtSecret := setupTestServer()
+	hostID := "11111111-1111-4111-8111-111111111111"
+	attendeeID := "22222222-2222-4222-8222-222222222222"
+	hostCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(hostID, jwtSecret)}
+	attendeeCookie := &http.Cookie{Name: "__Host-access_token", Value: makeTestToken(attendeeID, jwtSecret)}
+
+	doReq := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		var r io.Reader
+		if body != "" {
+			r = bytes.NewBufferString(body)
+		}
+		req := httptest.NewRequest(method, path, r)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Kizuna-Client", "web")
+		req.AddCookie(cookie)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. Create scheduled meeting and verify uppercase/mixed-case room lookup + join
+	futureStart := time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339)
+	rrCreate := doReq(http.MethodPost, "/api/v1/meetings", `{"title":"Mobile Case Test","scheduled_start_at":"`+futureStart+`","scheduled_duration_minutes":30}`, hostCookie)
+	if rrCreate.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var created struct {
+		Meeting struct {
+			RoomName string `json:"room_name"`
+			Status   string `json:"status"`
+		} `json:"meeting"`
+	}
+	_ = json.NewDecoder(rrCreate.Body).Decode(&created)
+	slug := created.Meeting.RoomName
+	upperSlug := strings.ToUpper(slug)
+
+	rrGetUpper := doReq(http.MethodGet, "/api/v1/meetings/"+upperSlug, "", attendeeCookie)
+	if rrGetUpper.Code != http.StatusOK {
+		t.Fatalf("expected 200 for uppercase room code %q, got %d: %s", upperSlug, rrGetUpper.Code, rrGetUpper.Body.String())
+	}
+	var fetched struct {
+		Meeting struct {
+			RoomName string `json:"room_name"`
+		} `json:"meeting"`
+	}
+	_ = json.NewDecoder(rrGetUpper.Body).Decode(&fetched)
+	if fetched.Meeting.RoomName != slug {
+		t.Fatalf("expected canonical lowercase room_name %q, got %q", slug, fetched.Meeting.RoomName)
+	}
+
+	// Host joins with capitalized first letter (mobile auto-cap simulation)
+	mobileSlug := strings.ToUpper(slug[:1]) + slug[1:]
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+mobileSlug+"/join", `{"name":"Host"}`, hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for mobile-capitalized join %q, got %d: %s", mobileSlug, rr.Code, rr.Body.String())
+	}
+
+	// 2. Scheduled meeting cancellation: non-host gets 403, host cancels cleanly, repeat end/join returns 410
+	rrSched := doReq(http.MethodPost, "/api/v1/meetings", `{"title":"Past Due Sync","scheduled_start_at":"`+futureStart+`","scheduled_duration_minutes":15}`, hostCookie)
+	if rrSched.Code != http.StatusCreated {
+		t.Fatalf("create scheduled meeting failed: %d %s", rrSched.Code, rrSched.Body.String())
+	}
+	var sched struct {
+		Meeting struct {
+			RoomName string `json:"room_name"`
+		} `json:"meeting"`
+	}
+	_ = json.NewDecoder(rrSched.Body).Decode(&sched)
+	schedSlug := sched.Meeting.RoomName
+
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+schedSlug+"/end", "", attendeeCookie); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-host cancels scheduled meeting, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+strings.ToUpper(schedSlug)+"/end", "", hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 when host cancels scheduled meeting, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+schedSlug+"/end", "", hostCookie); rr.Code != http.StatusOK {
+		t.Fatalf("expected idempotent 200 when cancelling already-ended meeting, got %d", rr.Code)
+	}
+	if rr := doReq(http.MethodPost, "/api/v1/meetings/"+schedSlug+"/join", `{"name":"Late"}`, attendeeCookie); rr.Code != http.StatusGone {
+		t.Fatalf("expected 410 when joining cancelled meeting, got %d", rr.Code)
+	}
+}

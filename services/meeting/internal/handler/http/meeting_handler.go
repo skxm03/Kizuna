@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -36,9 +37,13 @@ type CreateMeetingRequest struct {
 	ScheduledFor    *string `json:"scheduled_for,omitempty"`
 	DurationMinutes *int    `json:"duration_minutes,omitempty"`
 	AccessMode      string  `json:"access_mode,omitempty"`
+	NotesMode       string  `json:"notes_mode,omitempty"`
 }
 
-const maxJSONBodyBytes = 4096
+const (
+	maxJSONBodyBytes  = 4096
+	maxNotesBodyBytes = 1 << 20 // 1 MB cap for compacted Yjs snapshot + Markdown
+)
 
 // CreateMeeting handles POST /api/v1/meetings.
 func (h *MeetingHandler) CreateMeeting(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +82,9 @@ func (h *MeetingHandler) CreateMeeting(w http.ResponseWriter, r *http.Request) {
 
 	if strings.TrimSpace(req.AccessMode) != "" {
 		opts = append(opts, service.WithAccessMode(domain.AccessMode(strings.ToLower(strings.TrimSpace(req.AccessMode)))))
+	}
+	if strings.TrimSpace(req.NotesMode) != "" {
+		opts = append(opts, service.WithNotesMode(domain.NotesMode(strings.ToLower(strings.TrimSpace(req.NotesMode)))))
 	}
 
 	meeting, err := h.service.CreateMeeting(r.Context(), userID, req.Title, req.Description, opts...)
@@ -299,6 +307,7 @@ func (h *MeetingHandler) RemoveParticipant(w http.ResponseWriter, r *http.Reques
 type UpdateSettingsRequest struct {
 	AllowScreenShare *bool   `json:"allow_screen_share,omitempty"`
 	AccessMode       *string `json:"access_mode,omitempty"`
+	NotesMode        *string `json:"notes_mode,omitempty"`
 }
 
 // UpdateSettings handles PATCH /api/v1/meetings/{id}/settings.
@@ -332,8 +341,8 @@ func (h *MeetingHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, "invalid_input", "invalid json payload")
 		return
 	}
-	if req.AllowScreenShare == nil && req.AccessMode == nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_input", "allow_screen_share or access_mode is required")
+	if req.AllowScreenShare == nil && req.AccessMode == nil && req.NotesMode == nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "allow_screen_share, access_mode, or notes_mode is required")
 		return
 	}
 
@@ -343,7 +352,13 @@ func (h *MeetingHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 		parsedMode = &m
 	}
 
-	meeting, err := h.service.UpdateMeetingSettings(r.Context(), id, actorID, req.AllowScreenShare, parsedMode)
+	var parsedNotesMode *domain.NotesMode
+	if req.NotesMode != nil {
+		m := domain.NotesMode(strings.ToLower(strings.TrimSpace(*req.NotesMode)))
+		parsedNotesMode = &m
+	}
+
+	meeting, err := h.service.UpdateMeetingSettings(r.Context(), id, actorID, req.AllowScreenShare, parsedMode, parsedNotesMode)
 	if err != nil {
 		h.handleError(w, err)
 		return
@@ -422,8 +437,131 @@ func (h *MeetingHandler) DecideJoinRequest(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// GetNotes handles GET /api/v1/meetings/{id}/notes.
+func (h *MeetingHandler) GetNotes(w http.ResponseWriter, r *http.Request) {
+	viewerID := middleware.UserIDFromContext(r.Context())
+	if viewerID == "" {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "meeting identifier is required")
+		return
+	}
+
+	view, err := h.service.GetMeetingNotes(r.Context(), id, viewerID)
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"notes": view,
+	})
+}
+
+type saveNotesRequest struct {
+	YjsStateB64     string `json:"yjs_state_b64"`
+	ContentMarkdown string `json:"content_markdown"`
+}
+
+// SaveNotes handles PUT /api/v1/meetings/{id}/notes.
+func (h *MeetingHandler) SaveNotes(w http.ResponseWriter, r *http.Request) {
+	actorID := middleware.UserIDFromContext(r.Context())
+	if actorID == "" {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+
+	id := r.PathValue("id")
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "meeting identifier is required")
+		return
+	}
+
+	if r.Body == nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "notes payload is required")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxNotesBodyBytes)
+	var req saveNotesRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	var maxBytesErr *http.MaxBytesError
+	if err := dec.Decode(&req); err != nil {
+		if errors.As(err, &maxBytesErr) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "notes payload exceeds 1MB limit")
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "invalid json payload")
+		return
+	}
+
+	var yjsBytes []byte
+	if req.YjsStateB64 != "" {
+		decoded, err := base64.StdEncoding.DecodeString(req.YjsStateB64)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_input", "yjs_state_b64 must be valid base64")
+			return
+		}
+		yjsBytes = decoded
+	}
+
+	saved, err := h.service.SaveMeetingNotes(r.Context(), id, actorID, yjsBytes, req.ContentMarkdown)
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated_at": saved.UpdatedAt,
+		"updated_by": saved.UpdatedBy,
+	})
+}
+
+// GrantNoteEditor handles PUT /api/v1/meetings/{id}/notes/editors/{userId} (Host only).
+func (h *MeetingHandler) GrantNoteEditor(w http.ResponseWriter, r *http.Request) {
+	h.setNoteEditor(w, r, true)
+}
+
+// RevokeNoteEditor handles DELETE /api/v1/meetings/{id}/notes/editors/{userId} (Host only).
+func (h *MeetingHandler) RevokeNoteEditor(w http.ResponseWriter, r *http.Request) {
+	h.setNoteEditor(w, r, false)
+}
+
+func (h *MeetingHandler) setNoteEditor(w http.ResponseWriter, r *http.Request, canEdit bool) {
+	actorID := middleware.UserIDFromContext(r.Context())
+	if actorID == "" {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+
+	id := r.PathValue("id")
+	targetID := r.PathValue("userId")
+	if id == "" || targetID == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid_input", "meeting identifier and target user id are required")
+		return
+	}
+
+	editors, err := h.service.SetMeetingNoteEditor(r.Context(), id, actorID, targetID, canEdit)
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"editors": editors,
+	})
+}
+
 func (h *MeetingHandler) handleError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, domain.ErrNotesDisabled):
+		writeJSONError(w, http.StatusForbidden, "notes_disabled", "notes are turned off for this meeting")
+	case errors.Is(err, domain.ErrNotesReadOnly):
+		writeJSONError(w, http.StatusForbidden, "notes_read_only", "you do not have permission to edit notes")
 	case errors.Is(err, domain.ErrWaitingForHost):
 		writeJSONError(w, http.StatusPreconditionFailed, "waiting_for_host", "waiting for host to start the meeting")
 	case errors.Is(err, domain.ErrMeetingEnded):

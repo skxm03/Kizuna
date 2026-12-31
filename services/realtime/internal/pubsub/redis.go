@@ -17,6 +17,12 @@ import (
 var (
 	ErrParticipantRemoved = errors.New("you have been removed from this meeting")
 	ErrMeetingEnded       = errors.New("meeting has ended")
+	ErrNotesDisabled      = errors.New("notes are turned off for this meeting")
+	ErrNotesReadOnly      = errors.New("you do not have permission to edit notes")
+)
+
+const (
+	maxBufferedNotesUpdates = 500
 )
 
 // Pinger defines an interface for connectivity checking.
@@ -25,11 +31,15 @@ type Pinger interface {
 }
 
 // Broadcaster assigns canonical per-room message sequence numbers, checks room
-// revocation state, and fans out chat and control events across realtime instances.
+// revocation state, and fans out chat, notes, and control events across realtime instances.
 type Broadcaster interface {
 	PublishChat(ctx context.Context, msg *domain.ChatMessage) (*domain.ChatMessage, error)
 	SubscribeRoom(ctx context.Context, roomName string) (<-chan []byte, func(), error)
 	CheckRoomAccess(ctx context.Context, roomName, userID string) error
+	CheckNotesEditPermission(ctx context.Context, roomName, userID, role string) error
+	PublishNotesUpdate(ctx context.Context, roomName, senderID, senderRole, updateB64 string) error
+	GetNotesUpdates(ctx context.Context, roomName string) ([]string, error)
+	PublishNotesAwareness(ctx context.Context, roomName, senderID, payloadB64 string) error
 }
 
 // atomicPublishLua atomically verifies the room has not ended and sender has not been
@@ -197,23 +207,158 @@ func (c *Client) CheckRoomAccess(ctx context.Context, roomName, userID string) e
 	return nil
 }
 
+// CheckNotesEditPermission verifies room access and authoritative notes_mode / editor grants in Redis.
+func (c *Client) CheckNotesEditPermission(ctx context.Context, roomName, userID, role string) error {
+	if c == nil || c.Rdb == nil {
+		return nil
+	}
+	pipe := c.Rdb.Pipeline()
+	endedCmd := pipe.Exists(ctx, "kizuna:room:ended:"+roomName)
+	removedCmd := pipe.SIsMember(ctx, "kizuna:room:removed:"+roomName, userID)
+	modeCmd := pipe.Get(ctx, "kizuna:notes:mode:"+roomName)
+	editorCmd := pipe.SIsMember(ctx, "kizuna:notes:editors:"+roomName, userID)
+	_, err := pipe.Exec(ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return fmt.Errorf("redis check notes permission: %w", err)
+	}
+	if endedCmd.Val() > 0 {
+		return ErrMeetingEnded
+	}
+	if removedCmd.Val() {
+		return ErrParticipantRemoved
+	}
+	mode := modeCmd.Val()
+	if mode == "" {
+		mode = "host_only"
+	}
+	switch mode {
+	case "off":
+		return ErrNotesDisabled
+	case "all":
+		return nil
+	default: // "host_only"
+		if role == "host" || editorCmd.Val() {
+			return nil
+		}
+		return ErrNotesReadOnly
+	}
+}
+
+// PublishNotesUpdate validates edit permission, buffers the CRDT delta in Redis, and broadcasts to room peers.
+func (c *Client) PublishNotesUpdate(ctx context.Context, roomName, senderID, senderRole, updateB64 string) error {
+	if c == nil || c.Rdb == nil {
+		return fmt.Errorf("redis client not initialized")
+	}
+	if err := c.CheckNotesEditPermission(ctx, roomName, senderID, senderRole); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":      domain.EventNotesUpdate,
+		"room":      roomName,
+		"sender_id": senderID,
+		"update":    updateB64,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal notes update: %w", err)
+	}
+
+	updatesKey := "kizuna:notes:updates:" + roomName
+	channel := "kizuna:chat:room:" + roomName
+	ttl := time.Duration(roomSeqTTLSeconds) * time.Second
+
+	pipe := c.Rdb.Pipeline()
+	pipe.RPush(ctx, updatesKey, updateB64)
+	pipe.LTrim(ctx, updatesKey, -maxBufferedNotesUpdates, -1)
+	pipe.Expire(ctx, updatesKey, ttl)
+	pipe.Publish(ctx, channel, string(raw))
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("redis publish notes update: %w", err)
+	}
+	return nil
+}
+
+// GetNotesUpdates returns recent buffered base64 Yjs deltas for roomName.
+func (c *Client) GetNotesUpdates(ctx context.Context, roomName string) ([]string, error) {
+	if c == nil || c.Rdb == nil {
+		return []string{}, nil
+	}
+	res, err := c.Rdb.LRange(ctx, "kizuna:notes:updates:"+roomName, 0, -1).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return nil, fmt.Errorf("redis get notes updates: %w", err)
+	}
+	if res == nil {
+		return []string{}, nil
+	}
+	return res, nil
+}
+
+// PublishNotesAwareness fans out ephemeral cursor/selection awareness without persisting it.
+func (c *Client) PublishNotesAwareness(ctx context.Context, roomName, senderID, payloadB64 string) error {
+	if c == nil || c.Rdb == nil {
+		return fmt.Errorf("redis client not initialized")
+	}
+	if err := c.CheckRoomAccess(ctx, roomName, senderID); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":      domain.EventNotesAwareness,
+		"room":      roomName,
+		"sender_id": senderID,
+		"payload":   payloadB64,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal notes awareness: %w", err)
+	}
+	if err := c.Rdb.Publish(ctx, "kizuna:chat:room:"+roomName, string(raw)).Err(); err != nil {
+		return fmt.Errorf("redis publish notes awareness: %w", err)
+	}
+	return nil
+}
+
 // MemoryBroadcaster is an in-process Broadcaster fallback for tests and local dev without Redis.
 type MemoryBroadcaster struct {
-	mu          sync.RWMutex
-	seqs        map[string]*atomic.Int64
-	subscribers map[string]map[chan []byte]struct{}
-	removed     map[string]map[string]struct{}
-	ended       map[string]struct{}
+	mu           sync.RWMutex
+	seqs         map[string]*atomic.Int64
+	subscribers  map[string]map[chan []byte]struct{}
+	removed      map[string]map[string]struct{}
+	ended        map[string]struct{}
+	notesMode    map[string]string
+	notesEditors map[string]map[string]struct{}
+	notesUpdates map[string][]string
 }
 
 // NewMemoryBroadcaster creates an in-memory Broadcaster.
 func NewMemoryBroadcaster() *MemoryBroadcaster {
 	return &MemoryBroadcaster{
-		seqs:        make(map[string]*atomic.Int64),
-		subscribers: make(map[string]map[chan []byte]struct{}),
-		removed:     make(map[string]map[string]struct{}),
-		ended:       make(map[string]struct{}),
+		seqs:         make(map[string]*atomic.Int64),
+		subscribers:  make(map[string]map[chan []byte]struct{}),
+		removed:      make(map[string]map[string]struct{}),
+		ended:        make(map[string]struct{}),
+		notesMode:    make(map[string]string),
+		notesEditors: make(map[string]map[string]struct{}),
+		notesUpdates: make(map[string][]string),
 	}
+}
+
+// SetNotesMode updates the room's notes_mode in memory (for tests / local fallback).
+func (m *MemoryBroadcaster) SetNotesMode(roomName, mode string) {
+	m.mu.Lock()
+	m.notesMode[roomName] = mode
+	m.mu.Unlock()
+}
+
+// SetNoteEditor grants or revokes notes edit permission for userID in memory.
+func (m *MemoryBroadcaster) SetNoteEditor(roomName, userID string, canEdit bool) {
+	m.mu.Lock()
+	if canEdit {
+		if m.notesEditors[roomName] == nil {
+			m.notesEditors[roomName] = make(map[string]struct{})
+		}
+		m.notesEditors[roomName][userID] = struct{}{}
+	} else if editors := m.notesEditors[roomName]; editors != nil {
+		delete(editors, userID)
+	}
+	m.mu.Unlock()
 }
 
 // PublishRaw fans out a raw JSON frame (e.g., a Control Event) to all room subscribers.
@@ -327,4 +472,94 @@ func (m *MemoryBroadcaster) SubscribeRoom(_ context.Context, roomName string) (<
 		})
 	}
 	return ch, cancel, nil
+}
+
+func (m *MemoryBroadcaster) CheckNotesEditPermission(_ context.Context, roomName, userID, role string) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if _, isEnded := m.ended[roomName]; isEnded {
+		return ErrMeetingEnded
+	}
+	if users := m.removed[roomName]; users != nil {
+		if _, isRemoved := users[userID]; isRemoved {
+			return ErrParticipantRemoved
+		}
+	}
+	mode := m.notesMode[roomName]
+	if mode == "" {
+		mode = "host_only"
+	}
+	switch mode {
+	case "off":
+		return ErrNotesDisabled
+	case "all":
+		return nil
+	default:
+		if role == "host" {
+			return nil
+		}
+		if editors := m.notesEditors[roomName]; editors != nil {
+			if _, ok := editors[userID]; ok {
+				return nil
+			}
+		}
+		return ErrNotesReadOnly
+	}
+}
+
+func (m *MemoryBroadcaster) PublishNotesUpdate(ctx context.Context, roomName, senderID, senderRole, updateB64 string) error {
+	if err := m.CheckNotesEditPermission(ctx, roomName, senderID, senderRole); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":      domain.EventNotesUpdate,
+		"room":      roomName,
+		"sender_id": senderID,
+		"update":    updateB64,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	list := append(m.notesUpdates[roomName], updateB64)
+	if len(list) > maxBufferedNotesUpdates {
+		list = list[len(list)-maxBufferedNotesUpdates:]
+	}
+	m.notesUpdates[roomName] = list
+	for ch := range m.subscribers[roomName] {
+		select {
+		case ch <- raw:
+		default:
+		}
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *MemoryBroadcaster) GetNotesUpdates(_ context.Context, roomName string) ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	src := m.notesUpdates[roomName]
+	out := make([]string, len(src))
+	copy(out, src)
+	return out, nil
+}
+
+func (m *MemoryBroadcaster) PublishNotesAwareness(ctx context.Context, roomName, senderID, payloadB64 string) error {
+	if err := m.CheckRoomAccess(ctx, roomName, senderID); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":      domain.EventNotesAwareness,
+		"room":      roomName,
+		"sender_id": senderID,
+		"payload":   payloadB64,
+	})
+	if err != nil {
+		return err
+	}
+	m.PublishRaw(roomName, raw)
+	return nil
 }

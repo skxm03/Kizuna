@@ -23,6 +23,7 @@ export function useMeetingChat({
   enabled = true,
   onControlEvent,
   onUnreadMessage,
+  onNotesFrame,
 }) {
   const [messages, setMessages] = useState([]);
   const [status, setStatus] = useState('connecting'); // 'connecting' | 'connected' | 'reconnecting' | 'error'
@@ -34,6 +35,7 @@ export function useMeetingChat({
   const currentUserIdRef = useRef(currentUserId);
   const onControlEventRef = useRef(onControlEvent);
   const onUnreadMessageRef = useRef(onUnreadMessage);
+  const onNotesFrameRef = useRef(onNotesFrame);
   const errorTimerRef = useRef(null);
   const seenKeysRef = useRef(new Set());
 
@@ -62,6 +64,10 @@ export function useMeetingChat({
   useEffect(() => {
     onUnreadMessageRef.current = onUnreadMessage;
   }, [onUnreadMessage]);
+
+  useEffect(() => {
+    onNotesFrameRef.current = onNotesFrame;
+  }, [onNotesFrame]);
 
   useEffect(() => {
     seenKeysRef.current = new Set();
@@ -151,6 +157,15 @@ export function useMeetingChat({
           return;
         }
 
+        if (
+          frame.type === 'notes.sync' ||
+          frame.type === 'notes.update' ||
+          frame.type === 'notes.awareness'
+        ) {
+          onNotesFrameRef.current?.(frame);
+          return;
+        }
+
         if (frame.type === 'chat.message') {
           const key = frame.id ? `id:${frame.id}` : `seq:${frame.seq}`;
           const isNew = !seenKeysRef.current.has(key);
@@ -175,6 +190,10 @@ export function useMeetingChat({
         }
 
         if (frame.type === 'error') {
+          if (frame.code === 'notes_read_only' || frame.code === 'notes_disabled') {
+            onNotesFrameRef.current?.(frame);
+            return;
+          }
           showTransientError(frame.message || 'Chat error');
         }
       };
@@ -264,11 +283,25 @@ export function useMeetingChat({
     [status, showTransientError]
   );
 
+  const sendFrame = useCallback((frame) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      ws.send(JSON.stringify(frame));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   return {
     messages,
     status,
     error,
     unreadCount,
     sendMessage,
+    sendFrame,
   };
 }

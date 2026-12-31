@@ -322,6 +322,22 @@ func (b *closingBroadcaster) CheckRoomAccess(_ context.Context, _, _ string) err
 	return nil
 }
 
+func (b *closingBroadcaster) CheckNotesEditPermission(_ context.Context, _, _, _ string) error {
+	return nil
+}
+
+func (b *closingBroadcaster) PublishNotesUpdate(_ context.Context, _, _, _, _ string) error {
+	return nil
+}
+
+func (b *closingBroadcaster) GetNotesUpdates(_ context.Context, _ string) ([]string, error) {
+	return []string{}, nil
+}
+
+func (b *closingBroadcaster) PublishNotesAwareness(_ context.Context, _, _, _ string) error {
+	return nil
+}
+
 func (b *closingBroadcaster) SubscribeRoom(_ context.Context, _ string) (<-chan []byte, func(), error) {
 	var once sync.Once
 	return b.ch, func() {

@@ -22,7 +22,7 @@ func NewPostgresRepository(pool *pgxpool.Pool) *PostgresRepository {
 	return &PostgresRepository{pool: pool}
 }
 
-const meetingSelectColumns = `id, title, description, host_id, room_name, status, allow_screen_share, access_mode, scheduled_for, duration_minutes, empty_since, started_at, ended_at, created_at, updated_at`
+const meetingSelectColumns = `id, title, description, host_id, room_name, status, allow_screen_share, access_mode, notes_mode, scheduled_for, duration_minutes, empty_since, started_at, ended_at, created_at, updated_at`
 
 func (r *PostgresRepository) CreateMeeting(ctx context.Context, m *domain.Meeting) error {
 	duration := m.DurationMinutes
@@ -33,9 +33,13 @@ func (r *PostgresRepository) CreateMeeting(ctx context.Context, m *domain.Meetin
 	if accessMode == "" {
 		accessMode = domain.AccessModeOpen
 	}
+	notesMode := m.NotesMode
+	if notesMode == "" {
+		notesMode = domain.NotesModeHostOnly
+	}
 	query := `
-		INSERT INTO meetings (id, title, description, host_id, room_name, status, allow_screen_share, access_mode, scheduled_for, duration_minutes, empty_since, started_at, ended_at, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		INSERT INTO meetings (id, title, description, host_id, room_name, status, allow_screen_share, access_mode, notes_mode, scheduled_for, duration_minutes, empty_since, started_at, ended_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 	`
 	_, err := r.pool.Exec(ctx, query,
 		m.ID,
@@ -46,6 +50,7 @@ func (r *PostgresRepository) CreateMeeting(ctx context.Context, m *domain.Meetin
 		string(m.Status),
 		m.AllowScreenShare,
 		string(accessMode),
+		string(notesMode),
 		m.ScheduledFor,
 		duration,
 		m.EmptySince,
@@ -64,6 +69,7 @@ func scanMeetingRow(row pgx.Row) (*domain.Meeting, error) {
 	var m domain.Meeting
 	var statusStr string
 	var accessModeStr string
+	var notesModeStr string
 	err := row.Scan(
 		&m.ID,
 		&m.Title,
@@ -73,6 +79,7 @@ func scanMeetingRow(row pgx.Row) (*domain.Meeting, error) {
 		&statusStr,
 		&m.AllowScreenShare,
 		&accessModeStr,
+		&notesModeStr,
 		&m.ScheduledFor,
 		&m.DurationMinutes,
 		&m.EmptySince,
@@ -92,6 +99,11 @@ func scanMeetingRow(row pgx.Row) (*domain.Meeting, error) {
 		m.AccessMode = domain.AccessModeOpen
 	} else {
 		m.AccessMode = domain.AccessMode(accessModeStr)
+	}
+	if notesModeStr == "" {
+		m.NotesMode = domain.NotesModeHostOnly
+	} else {
+		m.NotesMode = domain.NotesMode(notesModeStr)
 	}
 	return &m, nil
 }
@@ -626,4 +638,120 @@ func (r *PostgresRepository) GetUserDisplayName(ctx context.Context, userID stri
 		return "", fmt.Errorf("failed to query user display name: %w", err)
 	}
 	return name, nil
+}
+
+func (r *PostgresRepository) UpdateNotesMode(ctx context.Context, id string, mode domain.NotesMode) error {
+	query := `
+		UPDATE meetings
+		SET notes_mode = $2,
+		    updated_at = NOW()
+		WHERE id = $1 AND status <> 'ended'
+	`
+	res, err := r.pool.Exec(ctx, query, id, string(mode))
+	if err != nil {
+		return fmt.Errorf("failed to update notes mode: %w", err)
+	}
+	if res.RowsAffected() == 0 {
+		m, lookupErr := r.GetMeetingByID(ctx, id)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if m.Status == domain.StatusEnded {
+			return domain.ErrMeetingEnded
+		}
+		return domain.ErrMeetingNotFound
+	}
+	return nil
+}
+
+func (r *PostgresRepository) GetMeetingNotes(ctx context.Context, meetingID string) (*domain.MeetingNotes, error) {
+	query := `
+		SELECT meeting_id, yjs_state, content_markdown, COALESCE(updated_by::text, ''), updated_at
+		FROM meeting_notes
+		WHERE meeting_id = $1
+	`
+	var n domain.MeetingNotes
+	err := r.pool.QueryRow(ctx, query, meetingID).Scan(
+		&n.MeetingID,
+		&n.YjsState,
+		&n.ContentMarkdown,
+		&n.UpdatedBy,
+		&n.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to query meeting notes: %w", err)
+	}
+	return &n, nil
+}
+
+func (r *PostgresRepository) UpsertMeetingNotes(ctx context.Context, notes *domain.MeetingNotes) error {
+	var updatedBy any
+	if strings.TrimSpace(notes.UpdatedBy) != "" {
+		updatedBy = notes.UpdatedBy
+	}
+	updatedAt := notes.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	query := `
+		INSERT INTO meeting_notes (meeting_id, yjs_state, content_markdown, updated_by, updated_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (meeting_id) DO UPDATE
+		SET yjs_state = EXCLUDED.yjs_state,
+		    content_markdown = EXCLUDED.content_markdown,
+		    updated_by = EXCLUDED.updated_by,
+		    updated_at = EXCLUDED.updated_at
+	`
+	if _, err := r.pool.Exec(ctx, query, notes.MeetingID, notes.YjsState, notes.ContentMarkdown, updatedBy, updatedAt); err != nil {
+		return fmt.Errorf("failed to upsert meeting notes: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) ListNoteEditors(ctx context.Context, meetingID string) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `SELECT user_id::text FROM meeting_note_editors WHERE meeting_id = $1 ORDER BY created_at ASC`, meetingID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list note editors: %w", err)
+	}
+	defer rows.Close()
+
+	editors := make([]string, 0)
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("failed to scan note editor: %w", err)
+		}
+		editors = append(editors, uid)
+	}
+	return editors, rows.Err()
+}
+
+func (r *PostgresRepository) SetNoteEditor(ctx context.Context, meetingID, userID, grantedBy string, canEdit bool) error {
+	if !canEdit {
+		if _, err := r.pool.Exec(ctx, `DELETE FROM meeting_note_editors WHERE meeting_id = $1 AND user_id = $2`, meetingID, userID); err != nil {
+			return fmt.Errorf("failed to revoke note editor: %w", err)
+		}
+		return nil
+	}
+	query := `
+		INSERT INTO meeting_note_editors (meeting_id, user_id, granted_by, created_at)
+		VALUES ($1, $2, $3, NOW())
+		ON CONFLICT (meeting_id, user_id) DO NOTHING
+	`
+	if _, err := r.pool.Exec(ctx, query, meetingID, userID, grantedBy); err != nil {
+		return fmt.Errorf("failed to grant note editor: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) IsNoteEditor(ctx context.Context, meetingID, userID string) (bool, error) {
+	var exists bool
+	err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM meeting_note_editors WHERE meeting_id = $1 AND user_id = $2)`, meetingID, userID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("failed to check note editor: %w", err)
+	}
+	return exists, nil
 }

@@ -133,6 +133,20 @@ describe('classifyControlFrame', () => {
     );
     assert.deepEqual(
       classifyControlFrame(
+        { type: 'control.notes_policy', notes_mode: 'off' },
+        'usr_1'
+      ),
+      { action: 'notes_policy', notesMode: 'off' }
+    );
+    assert.deepEqual(
+      classifyControlFrame(
+        { type: 'control.notes_editor_updated', target_id: 'usr_2', can_edit_notes: true },
+        'usr_1'
+      ),
+      { action: 'notes_editor_updated', userId: 'usr_2', canEdit: true }
+    );
+    assert.deepEqual(
+      classifyControlFrame(
         {
           type: 'control.join_requested',
           target_id: 'usr_host',
@@ -157,6 +171,55 @@ describe('classifyControlFrame', () => {
     );
     assert.equal(
       classifyControlFrame({ type: 'chat.message', content: 'hi' }, 'usr_1'),
+      null
+    );
+  });
+
+  it('rejects malformed policy enums and routes join_request_resolved only to target host', () => {
+    assert.equal(
+      classifyControlFrame({ type: 'control.notes_policy', notes_mode: 'chaos' }, 'usr_1'),
+      null
+    );
+    assert.equal(
+      classifyControlFrame({ type: 'control.access_mode_policy', access_mode: 'public' }, 'usr_1'),
+      null
+    );
+    assert.equal(
+      classifyControlFrame(
+        { type: 'control.notes_editor_updated', target_id: 'usr_2', can_edit_notes: 'yes' },
+        'usr_1'
+      ),
+      null
+    );
+    assert.deepEqual(
+      classifyControlFrame(
+        { type: 'control.join_requested', target_id: 'usr_host', requester_id: 'usr_2' },
+        'usr_host'
+      ),
+      { action: 'join_requested', userId: 'usr_2', displayName: 'Attendee' }
+    );
+    assert.deepEqual(
+      classifyControlFrame(
+        {
+          type: 'control.join_request_resolved',
+          target_id: 'usr_host',
+          requester_id: 'usr_2',
+          decision: 'approved',
+        },
+        'usr_host'
+      ),
+      { action: 'join_request_resolved', userId: 'usr_2', decision: 'approved' }
+    );
+    assert.equal(
+      classifyControlFrame(
+        {
+          type: 'control.join_request_resolved',
+          target_id: 'usr_host',
+          requester_id: 'usr_2',
+          decision: 'approved',
+        },
+        'usr_other'
+      ),
       null
     );
   });

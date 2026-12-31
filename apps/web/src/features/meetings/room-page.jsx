@@ -9,6 +9,7 @@ import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
 import { usePrejoinMedia } from './livekit/use-prejoin-media';
 import { ActiveMeetingWorkspace } from './livekit/active-meeting-workspace';
 import { InviteDialog } from './invite-dialog';
+import { NotesExportMenu } from './notes-export-menu';
 import {
   Mic,
   MicOff,
@@ -91,25 +92,31 @@ function RoomPageContent({ roomId }) {
     }
   }, [prejoin.stream, prejoin.camEnabled, lifecycleState, meeting]);
 
-  const notesStorageKey = `kizuna-notes:${roomId || ''}`;
-  const [minutesText, setMinutesText] = useState(() => {
-    const fallback = `# ${roomId}\nDate: ${new Date().toLocaleDateString()}\n\n## Agenda\n- \n\n## Decisions\n- \n\n## Action items\n- [ ] `;
-    try {
-      return localStorage.getItem(notesStorageKey) || fallback;
-    } catch {
-      return fallback;
-    }
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem(notesStorageKey, minutesText);
-    } catch {
-      // Ignore storage quota/access errors
-    }
-  }, [notesStorageKey, minutesText]);
+  const [archivedNotes, setArchivedNotes] = useState('');
   const [copiedMinutes, setCopiedMinutes] = useState(false);
 
   const encodedRoomId = encodeURIComponent(roomId || '');
+
+  // Load persisted meeting notes from PostgreSQL when viewing LEFT or ENDED summaries.
+  useEffect(() => {
+    if (lifecycleState !== 'LEFT' && lifecycleState !== 'ENDED') return undefined;
+    if (!encodedRoomId) return undefined;
+    let cancelled = false;
+
+    apiClient
+      .get(`/api/v1/meetings/${encodedRoomId}/notes`)
+      .then((res) => {
+        if (cancelled) return;
+        setArchivedNotes((res.data?.notes?.content_markdown || '').trim());
+      })
+      .catch(() => {
+        // Non-fatal: notes may be disabled or unavailable
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [lifecycleState, encodedRoomId]);
 
   // 1. Fetch meeting metadata on mount and poll while waiting in PREJOIN
   useEffect(() => {
@@ -333,8 +340,9 @@ function RoomPageContent({ roomId }) {
   };
 
   const handleCopyMinutes = () => {
+    if (!archivedNotes) return;
     navigator.clipboard
-      ?.writeText(minutesText)
+      ?.writeText(archivedNotes)
       ?.then(() => {
         setCopiedMinutes(true);
         window.setTimeout(() => setCopiedMinutes(false), 2000);
@@ -833,6 +841,7 @@ function RoomPageContent({ roomId }) {
         token={joinCredentials.token}
         realtimeToken={joinCredentials.realtimeToken}
         currentUserId={joinCredentials.identity}
+        currentUserName={user?.name}
         serverUrl={joinCredentials.livekitUrl}
         initialMedia={joinCredentials.initialMedia}
         onMediaStateChange={handleMediaStateChange}
@@ -850,8 +859,6 @@ function RoomPageContent({ roomId }) {
           setLifecycleState('ENDED');
         }}
         onRejoin={() => handleEnterRoom({ useLastMedia: true })}
-        minutesText={minutesText}
-        onMinutesChange={setMinutesText}
       />
     );
   }
@@ -901,26 +908,36 @@ function RoomPageContent({ roomId }) {
             </button>
           </div>
 
-          <div className="mt-8 bg-[var(--s1)] p-4 sm:mt-10 sm:p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
-              <button
-                type="button"
-                onClick={handleCopyMinutes}
-                className="btn-hanko flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
-              >
-                {copiedMinutes ? (
-                  <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                )}
-                <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
-              </button>
+          {archivedNotes && (
+            <div className="mt-8 bg-[var(--s1)] p-4 sm:mt-10 sm:p-5">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyMinutes}
+                    className="btn-hanko flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
+                  >
+                    {copiedMinutes ? (
+                      <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                    )}
+                    <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  <NotesExportMenu
+                    getMarkdown={() => archivedNotes}
+                    title={meeting?.title || 'Meeting Notes'}
+                    subtitle={meeting?.room_name || roomId}
+                    filenameBase={meeting?.title || meeting?.room_name || roomId}
+                  />
+                </div>
+              </div>
+              <pre className="overflow-x-auto whitespace-pre-wrap break-words font-ui text-xs leading-relaxed text-[var(--ink)]">
+                {archivedNotes}
+              </pre>
             </div>
-            <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--ink)]">
-              {minutesText}
-            </pre>
-          </div>
+          )}
         </div>
 
         <div className="h-4" />
@@ -943,27 +960,6 @@ function RoomPageContent({ roomId }) {
           <p className="mt-3 text-sm text-[var(--ink2)]">
             The host removed you from this meeting. You cannot rejoin it.
           </p>
-
-          <div className="mt-8 bg-[var(--s1)] p-4 sm:p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
-              <button
-                type="button"
-                onClick={handleCopyMinutes}
-                className="btn-hanko flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
-              >
-                {copiedMinutes ? (
-                  <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
-                )}
-                <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
-            <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--ink)]">
-              {minutesText}
-            </pre>
-          </div>
 
           <div className="mt-7 sm:mt-8">
             <button
@@ -997,26 +993,36 @@ function RoomPageContent({ roomId }) {
           This meeting has ended.
         </p>
 
-        <div className="mt-8 bg-[var(--s1)] p-4 sm:p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
-            <button
-              type="button"
-              onClick={handleCopyMinutes}
-              className="btn-hanko flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
-            >
-              {copiedMinutes ? (
-                <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
-              )}
-              <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
-            </button>
+        {archivedNotes && (
+          <div className="mt-8 bg-[var(--s1)] p-4 sm:p-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[var(--ink2)]">Notes</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyMinutes}
+                  className="btn-hanko flex min-h-[36px] cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-[var(--bg)] px-3 py-1 text-xs font-medium text-[var(--ink)] hover:border-[var(--rule-strong)]"
+                >
+                  {copiedMinutes ? (
+                    <AnimatedCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 text-[var(--ink2)]" />
+                  )}
+                  <span>{copiedMinutes ? 'Copied' : 'Copy'}</span>
+                </button>
+                <NotesExportMenu
+                  getMarkdown={() => archivedNotes}
+                  title={meeting?.title || 'Meeting Notes'}
+                  subtitle={meeting?.room_name || roomId}
+                  filenameBase={meeting?.title || meeting?.room_name || roomId}
+                />
+              </div>
+            </div>
+            <pre className="overflow-x-auto whitespace-pre-wrap break-words font-ui text-xs leading-relaxed text-[var(--ink)]">
+              {archivedNotes}
+            </pre>
           </div>
-          <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--ink)]">
-            {minutesText}
-          </pre>
-        </div>
+        )}
 
         <div className="mt-7 sm:mt-8">
           <button

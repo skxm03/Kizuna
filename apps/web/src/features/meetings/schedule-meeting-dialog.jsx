@@ -24,6 +24,7 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
   const [time, setTime] = useState(defaults.time);
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [requireApproval, setRequireApproval] = useState(false);
+  const [notesMode, setNotesMode] = useState('host_only');
   const [rawEmails, setRawEmails] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -75,6 +76,7 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
         scheduled_for: scheduledIso,
         duration_minutes: durationMinutes,
         access_mode: requireApproval ? 'approval' : 'open',
+        notes_mode: notesMode,
       });
       const createdMeeting = createRes.data?.meeting;
       if (!createdMeeting?.id) {
@@ -236,6 +238,36 @@ export function ScheduleMeetingDialog({ initialTitle = '', defaultTitle = '', on
             >
               <span aria-hidden="true" className="kizuna-switch-thumb" />
             </button>
+          </div>
+
+          {/* Collaborative notes policy */}
+          <div className="space-y-1.5">
+            <span className="block font-ui text-xs font-medium text-[var(--ink2)]">
+              Meeting notes
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { value: 'host_only', label: 'Host only' },
+                { value: 'all', label: 'Everyone' },
+                { value: 'off', label: 'Off' },
+              ].map((opt) => {
+                const selected = notesMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setNotesMode(opt.value)}
+                    className={`h-9 cursor-pointer border font-ui text-xs font-medium transition-colors ${
+                      selected
+                        ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--bg)]'
+                        : 'border-[var(--rule-strong)] bg-transparent text-[var(--ink)] hover:bg-[var(--s1)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Invitee emails */}

@@ -747,6 +747,152 @@ html:not([data-magicui-theme-vt="active"])::view-transition-new(root) {
   overflow: hidden;
 }
 
+/* 8b. Calm Editorial Collaborative Notes (Tiptap + Yjs cursors) */
+.kizuna-notes-prose {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.65;
+  color: var(--ink);
+  word-break: break-word;
+  outline: none;
+  padding-top: 0.75rem;
+}
+
+.kizuna-notes-prose:focus,
+.kizuna-notes-prose:focus-visible,
+.kizuna-notes-search:focus,
+.kizuna-notes-search:focus-visible {
+  outline: none;
+}
+
+.kizuna-notes-prose > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.kizuna-notes-prose > * + * {
+  margin-top: 0.55em;
+}
+
+.kizuna-notes-prose h1,
+.kizuna-notes-prose h2,
+.kizuna-notes-prose h3 {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  color: var(--ink);
+  margin-top: 0.85em;
+}
+
+.kizuna-notes-prose h1:first-child,
+.kizuna-notes-prose h2:first-child,
+.kizuna-notes-prose h3:first-child {
+  margin-top: 0;
+}
+
+.kizuna-notes-prose h1 { font-size: 1.25rem; }
+.kizuna-notes-prose h2 { font-size: 1.08rem; }
+.kizuna-notes-prose h3 { font-size: 0.96rem; }
+
+.kizuna-notes-prose ul,
+.kizuna-notes-prose ol {
+  padding-left: 1.25rem;
+}
+
+.kizuna-notes-prose ul { list-style: disc; }
+.kizuna-notes-prose ol { list-style: decimal; }
+
+.kizuna-notes-prose ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0;
+}
+
+.kizuna-notes-prose ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-top: 0.3rem;
+}
+
+.kizuna-notes-prose ul[data-type="taskList"] li > label {
+  margin-top: 0.2rem;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.kizuna-notes-prose ul[data-type="taskList"] li > label input[type="checkbox"] {
+  accent-color: var(--red);
+  cursor: pointer;
+}
+
+.kizuna-notes-prose ul[data-type="taskList"] li[data-checked="true"] > div {
+  text-decoration: line-through;
+  color: var(--ink2);
+}
+
+.kizuna-notes-prose blockquote {
+  border-left: 2px solid var(--rule-strong);
+  padding-left: 0.85rem;
+  color: var(--ink2);
+}
+
+.kizuna-notes-prose code {
+  background: var(--s1);
+  padding: 0.1rem 0.35rem;
+  font-size: 0.85em;
+}
+
+.kizuna-notes-prose pre {
+  background: var(--s1);
+  border: 1px solid var(--rule);
+  padding: 0.75rem;
+  overflow-x: auto;
+  font-size: 0.82rem;
+}
+
+.kizuna-notes-prose hr {
+  border: none;
+  border-top: 1px solid var(--rule);
+  margin: 1rem 0;
+}
+
+.kizuna-notes-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--ink2);
+  opacity: 0.65;
+  pointer-events: none;
+  height: 0;
+}
+
+.collaboration-carets__caret {
+  border-left: 2px solid;
+  margin-left: -1px;
+  margin-right: -1px;
+  pointer-events: none;
+  position: relative;
+  word-break: normal;
+}
+
+.collaboration-carets__label {
+  position: absolute;
+  top: -1.5em;
+  left: -2px;
+  padding: 0.1rem 0.45rem;
+  border-radius: 9999px;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: #ffffff;
+  white-space: nowrap;
+  user-select: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
 /* 9. Reduced Motion — gentler, zero spatial travel, no ambient loops */
 @media (prefers-reduced-motion: reduce) {
   html:not([data-magicui-theme-vt="active"])::view-transition-old(root),

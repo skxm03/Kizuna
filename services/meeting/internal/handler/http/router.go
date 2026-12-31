@@ -58,6 +58,12 @@ func NewMeetingRouterWithOptions(logger *slog.Logger, svc service.Service, jwtSe
 	browserMux.Handle("GET /api/v1/meetings/{id}/join-requests", authMiddleware(http.HandlerFunc(meetingHandler.ListJoinRequests)))
 	browserMux.Handle("POST /api/v1/meetings/{id}/join-requests/{userId}", authMiddleware(http.HandlerFunc(meetingHandler.DecideJoinRequest)))
 
+	// Collaborative meeting notes & per-user edit permissions
+	browserMux.Handle("GET /api/v1/meetings/{id}/notes", authMiddleware(http.HandlerFunc(meetingHandler.GetNotes)))
+	browserMux.Handle("PUT /api/v1/meetings/{id}/notes", authMiddleware(http.HandlerFunc(meetingHandler.SaveNotes)))
+	browserMux.Handle("PUT /api/v1/meetings/{id}/notes/editors/{userId}", authMiddleware(http.HandlerFunc(meetingHandler.GrantNoteEditor)))
+	browserMux.Handle("DELETE /api/v1/meetings/{id}/notes/editors/{userId}", authMiddleware(http.HandlerFunc(meetingHandler.RevokeNoteEditor)))
+
 	// Root mux separates server-to-server LiveKit webhooks from browser RequireCSRF middleware (ADR 0006).
 	rootMux := http.NewServeMux()
 	if opts.WebhookVerifier != nil {

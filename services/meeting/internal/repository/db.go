@@ -80,6 +80,7 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 		status VARCHAR(50) NOT NULL DEFAULT 'scheduled',
 		allow_screen_share BOOLEAN NOT NULL DEFAULT TRUE,
 		access_mode VARCHAR(20) NOT NULL DEFAULT 'open',
+		notes_mode VARCHAR(20) NOT NULL DEFAULT 'host_only',
 		scheduled_for TIMESTAMPTZ,
 		duration_minutes INT NOT NULL DEFAULT 60,
 		empty_since TIMESTAMPTZ,
@@ -94,6 +95,9 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 
 	ALTER TABLE meetings
 		ADD COLUMN IF NOT EXISTS access_mode VARCHAR(20) NOT NULL DEFAULT 'open';
+
+	ALTER TABLE meetings
+		ADD COLUMN IF NOT EXISTS notes_mode VARCHAR(20) NOT NULL DEFAULT 'host_only';
 
 	ALTER TABLE meetings
 		ADD COLUMN IF NOT EXISTS scheduled_for TIMESTAMPTZ;
@@ -166,6 +170,22 @@ func (db *DB) EnsureSchema(ctx context.Context) error {
 
 	CREATE INDEX IF NOT EXISTS idx_webhook_events_created_at
 		ON webhook_events (created_at);
+
+	CREATE TABLE IF NOT EXISTS meeting_notes (
+		meeting_id UUID PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+		yjs_state BYTEA,
+		content_markdown TEXT NOT NULL DEFAULT '',
+		updated_by UUID,
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
+
+	CREATE TABLE IF NOT EXISTS meeting_note_editors (
+		meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+		user_id UUID NOT NULL,
+		granted_by UUID NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		PRIMARY KEY (meeting_id, user_id)
+	);
 	`
 	if _, err := tx.Exec(ctx, schema); err != nil {
 		return err

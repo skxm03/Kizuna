@@ -17,6 +17,8 @@ const (
 	TypeParticipantRemoved  = "control.participant_removed"
 	TypeScreenSharePolicy   = "control.screen_share_policy"
 	TypeAccessModePolicy    = "control.access_mode_policy"
+	TypeNotesPolicy         = "control.notes_policy"
+	TypeNotesEditorUpdated  = "control.notes_editor_updated"
 	TypeJoinRequested       = "control.join_requested"
 	TypeJoinRequestResolved = "control.join_request_resolved"
 	TypeMeetingEnded        = "control.meeting_ended"
@@ -39,6 +41,8 @@ type ControlEvent struct {
 	TargetID         string    `json:"target_id,omitempty"`
 	AllowScreenShare *bool     `json:"allow_screen_share,omitempty"`
 	AccessMode       string    `json:"access_mode,omitempty"`
+	NotesMode        string    `json:"notes_mode,omitempty"`
+	CanEditNotes     *bool     `json:"can_edit_notes,omitempty"`
 	RequesterID      string    `json:"requester_id,omitempty"`
 	RequesterName    string    `json:"requester_name,omitempty"`
 	Decision         string    `json:"decision,omitempty"`
@@ -69,16 +73,24 @@ func MarshalControlEvent(evt *ControlEvent) ([]byte, error) {
 }
 
 // atomicControlPublishLua assigns a canonical sequence number on the room's shared
-// chat/control channel, records durable 24h revocation state for removals/ended rooms,
-// and publishes the sequenced payload to all services/realtime replicas atomically.
+// chat/control channel, records durable 24h revocation/policy state for removals,
+// ended rooms, and notes permissions, and publishes the sequenced payload atomically.
 var atomicControlPublishLua = redis.NewScript(`
 local seq = redis.call('INCR', KEYS[1])
-redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+local ttl = tonumber(ARGV[1])
+redis.call('EXPIRE', KEYS[1], ttl)
 if ARGV[4] == 'remove' and ARGV[5] ~= '' then
   redis.call('SADD', KEYS[2], ARGV[5])
-  redis.call('EXPIRE', KEYS[2], tonumber(ARGV[1]))
+  redis.call('EXPIRE', KEYS[2], ttl)
 elseif ARGV[4] == 'end' then
-  redis.call('SET', KEYS[3], '1', 'EX', tonumber(ARGV[1]))
+  redis.call('SET', KEYS[3], '1', 'EX', ttl)
+elseif ARGV[4] == 'notes_mode' and ARGV[5] ~= '' then
+  redis.call('SET', KEYS[4], ARGV[5], 'EX', ttl)
+elseif ARGV[4] == 'notes_editor_grant' and ARGV[5] ~= '' then
+  redis.call('SADD', KEYS[5], ARGV[5])
+  redis.call('EXPIRE', KEYS[5], ttl)
+elseif ARGV[4] == 'notes_editor_revoke' and ARGV[5] ~= '' then
+  redis.call('SREM', KEYS[5], ARGV[5])
 end
 local msg = cjson.decode(ARGV[3])
 msg['seq'] = seq
@@ -131,25 +143,41 @@ func (p *RedisPublisher) Publish(ctx context.Context, evt *ControlEvent) error {
 	seqKey := "kizuna:chat:seq:" + evt.Room
 	removedKey := "kizuna:room:removed:" + evt.Room
 	endedKey := "kizuna:room:ended:" + evt.Room
+	notesModeKey := "kizuna:notes:mode:" + evt.Room
+	notesEditorsKey := "kizuna:notes:editors:" + evt.Room
 	channel := "kizuna:chat:room:" + evt.Room
 
 	mode := ""
+	argVal := evt.TargetID
 	switch evt.Type {
 	case TypeParticipantRemoved:
 		mode = "remove"
 	case TypeMeetingEnded:
 		mode = "end"
+	case TypeNotesPolicy:
+		if evt.NotesMode != "" {
+			mode = "notes_mode"
+			argVal = evt.NotesMode
+		}
+	case TypeNotesEditorUpdated:
+		if evt.TargetID != "" && evt.CanEditNotes != nil {
+			if *evt.CanEditNotes {
+				mode = "notes_editor_grant"
+			} else {
+				mode = "notes_editor_revoke"
+			}
+		}
 	}
 
 	_, err = atomicControlPublishLua.Run(
 		ctx,
 		p.rdb,
-		[]string{seqKey, removedKey, endedKey},
+		[]string{seqKey, removedKey, endedKey, notesModeKey, notesEditorsKey},
 		roomStateTTLSeconds,
 		channel,
 		string(raw),
 		mode,
-		evt.TargetID,
+		argVal,
 	).Int64()
 	if err != nil {
 		return fmt.Errorf("redis publish control event %s: %w", evt.Type, err)

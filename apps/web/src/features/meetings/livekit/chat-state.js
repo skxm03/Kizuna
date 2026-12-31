@@ -117,6 +117,25 @@ export function classifyControlFrame(frame, currentUserId) {
         action: 'access_mode_policy',
         accessMode: frame.access_mode,
       };
+    case 'control.notes_policy':
+      if (
+        frame.notes_mode !== 'off' &&
+        frame.notes_mode !== 'host_only' &&
+        frame.notes_mode !== 'all'
+      ) {
+        return null;
+      }
+      return {
+        action: 'notes_policy',
+        notesMode: frame.notes_mode,
+      };
+    case 'control.notes_editor_updated':
+      if (!frame.target_id || typeof frame.can_edit_notes !== 'boolean') return null;
+      return {
+        action: 'notes_editor_updated',
+        userId: frame.target_id,
+        canEdit: frame.can_edit_notes,
+      };
     case 'control.join_requested':
       if (!frame.target_id || frame.target_id !== currentUserId || !frame.requester_id) {
         return null;

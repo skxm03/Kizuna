@@ -19,6 +19,17 @@ export default defineConfig({
       output: {
         manualChunks: {
           livekit: ['livekit-client', '@livekit/components-react'],
+          'notes-editor': [
+            'yjs',
+            'y-protocols/awareness',
+            '@tiptap/react',
+            '@tiptap/starter-kit',
+            '@tiptap/extension-collaboration',
+            '@tiptap/extension-collaboration-caret',
+            '@tiptap/extension-task-list',
+            '@tiptap/extension-task-item',
+            '@tiptap/extension-placeholder',
+          ],
         },
       },
     },

@@ -326,6 +326,7 @@ export function MeetingControls({
   isHost,
   canShareScreen = true,
   hasActiveShare = false,
+  showNotesButton = true,
   unreadChatCount = 0,
   pendingJoinCount = 0,
   layoutMode = 'grid',
@@ -1053,17 +1054,19 @@ export function MeetingControls({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => onToggleDrawerTab('minutes')}
-              className={drawerButtonClass('minutes')}
-              title="Notes"
-              aria-label="Toggle notes panel"
-              aria-pressed={activeDrawerTab === 'minutes'}
-            >
-              <FileText className="h-4 w-4" />
-              <span className="hidden xl:inline">Notes</span>
-            </button>
+            {showNotesButton && (
+              <button
+                type="button"
+                onClick={() => onToggleDrawerTab('minutes')}
+                className={drawerButtonClass('minutes')}
+                title="Notes"
+                aria-label="Toggle notes panel"
+                aria-pressed={activeDrawerTab === 'minutes'}
+              >
+                <FileText className="h-4 w-4" />
+                <span className="hidden xl:inline">Notes</span>
+              </button>
+            )}
           </div>
         </div>
       </footer>

@@ -19,6 +19,12 @@ type Repository interface {
 	UpdateMeetingStatus(ctx context.Context, id string, status domain.MeetingStatus, startedAt, endedAt *time.Time) error
 	UpdateScreenSharePolicy(ctx context.Context, id string, allow bool) error
 	UpdateAccessMode(ctx context.Context, id string, mode domain.AccessMode) error
+	UpdateNotesMode(ctx context.Context, id string, mode domain.NotesMode) error
+	GetMeetingNotes(ctx context.Context, meetingID string) (*domain.MeetingNotes, error)
+	UpsertMeetingNotes(ctx context.Context, notes *domain.MeetingNotes) error
+	ListNoteEditors(ctx context.Context, meetingID string) ([]string, error)
+	SetNoteEditor(ctx context.Context, meetingID, userID, grantedBy string, canEdit bool) error
+	IsNoteEditor(ctx context.Context, meetingID, userID string) (bool, error)
 	RecordParticipantJoin(ctx context.Context, p *domain.Participant) error
 	HasParticipantJoined(ctx context.Context, meetingID, userID string) (bool, error)
 	RecordParticipantLeave(ctx context.Context, meetingID, userID string, leftAt time.Time) error
@@ -52,7 +58,9 @@ type MemoryRepository struct {
 	participants  map[string][]*domain.Participant
 	removals      map[string]map[string]time.Time // meetingID -> userID -> removedAt
 	joinRequests  map[string]map[string]*domain.JoinRequest
-	webhookEvents map[string]time.Time // eventID -> createdAt
+	notes         map[string]*domain.MeetingNotes
+	noteEditors   map[string]map[string]time.Time // meetingID -> userID -> createdAt
+	webhookEvents map[string]time.Time            // eventID -> createdAt
 	userNames     map[string]string
 }
 
@@ -64,6 +72,8 @@ func NewMemoryRepository() *MemoryRepository {
 		participants:  make(map[string][]*domain.Participant),
 		removals:      make(map[string]map[string]time.Time),
 		joinRequests:  make(map[string]map[string]*domain.JoinRequest),
+		notes:         make(map[string]*domain.MeetingNotes),
+		noteEditors:   make(map[string]map[string]time.Time),
 		webhookEvents: make(map[string]time.Time),
 		userNames:     make(map[string]string),
 	}
@@ -582,4 +592,94 @@ func (r *MemoryRepository) GetUserDisplayName(_ context.Context, userID string) 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.userNames[userID], nil
+}
+
+func (r *MemoryRepository) UpdateNotesMode(_ context.Context, id string, mode domain.NotesMode) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	m, ok := r.meetings[id]
+	if !ok {
+		return domain.ErrMeetingNotFound
+	}
+	if m.Status == domain.StatusEnded {
+		return domain.ErrMeetingEnded
+	}
+	m.NotesMode = mode
+	m.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (r *MemoryRepository) GetMeetingNotes(_ context.Context, meetingID string) (*domain.MeetingNotes, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	n, ok := r.notes[meetingID]
+	if !ok {
+		return nil, nil
+	}
+	cp := *n
+	if n.YjsState != nil {
+		cp.YjsState = append([]byte(nil), n.YjsState...)
+	}
+	return &cp, nil
+}
+
+func (r *MemoryRepository) UpsertMeetingNotes(_ context.Context, notes *domain.MeetingNotes) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	cp := *notes
+	if notes.YjsState != nil {
+		cp.YjsState = append([]byte(nil), notes.YjsState...)
+	}
+	if cp.UpdatedAt.IsZero() {
+		cp.UpdatedAt = time.Now().UTC()
+	}
+	r.notes[notes.MeetingID] = &cp
+	return nil
+}
+
+func (r *MemoryRepository) ListNoteEditors(_ context.Context, meetingID string) ([]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	editors := r.noteEditors[meetingID]
+	if len(editors) == 0 {
+		return []string{}, nil
+	}
+	out := make([]string, 0, len(editors))
+	for uid := range editors {
+		out = append(out, uid)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func (r *MemoryRepository) SetNoteEditor(_ context.Context, meetingID, userID, _ string, canEdit bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if !canEdit {
+		if m, ok := r.noteEditors[meetingID]; ok {
+			delete(m, userID)
+		}
+		return nil
+	}
+	if r.noteEditors[meetingID] == nil {
+		r.noteEditors[meetingID] = make(map[string]time.Time)
+	}
+	r.noteEditors[meetingID][userID] = time.Now().UTC()
+	return nil
+}
+
+func (r *MemoryRepository) IsNoteEditor(_ context.Context, meetingID, userID string) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if m, ok := r.noteEditors[meetingID]; ok {
+		_, exists := m[userID]
+		return exists, nil
+	}
+	return false, nil
 }

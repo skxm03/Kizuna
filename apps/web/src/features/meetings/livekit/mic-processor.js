@@ -9,12 +9,21 @@ export const DEFAULT_MIC_SETTINGS = Object.freeze({
   threshold: 0, // 0..100 mapped across -60 dB..0 dB (0 = gate off / Auto)
 });
 
-export function clampMicSettings(raw = {}) {
-  const volume = Number.isFinite(Number(raw.volume))
-    ? Math.min(200, Math.max(0, Math.round(Number(raw.volume))))
+function parseFiniteNumber(val) {
+  if (val === null || val === undefined || val === '') return Number.NaN;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
+export function clampMicSettings(raw) {
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const parsedVolume = parseFiniteNumber(input.volume);
+  const parsedThreshold = parseFiniteNumber(input.threshold);
+  const volume = Number.isFinite(parsedVolume)
+    ? Math.min(200, Math.max(0, Math.round(parsedVolume)))
     : DEFAULT_MIC_SETTINGS.volume;
-  const threshold = Number.isFinite(Number(raw.threshold))
-    ? Math.min(90, Math.max(0, Math.round(Number(raw.threshold))))
+  const threshold = Number.isFinite(parsedThreshold)
+    ? Math.min(90, Math.max(0, Math.round(parsedThreshold)))
     : DEFAULT_MIC_SETTINGS.threshold;
   return { volume, threshold };
 }

@@ -24,6 +24,8 @@ var (
 	ErrJoinDenied             = errors.New("host declined your request to join")
 	ErrTooManyJoinRequests    = errors.New("too many pending join requests")
 	ErrJoinRequestNotFound    = errors.New("join request not found")
+	ErrNotesDisabled          = errors.New("notes are turned off for this meeting")
+	ErrNotesReadOnly          = errors.New("you do not have permission to edit notes")
 )
 
 // AccessMode controls whether authenticated attendees can enter directly or must request host approval.
@@ -33,6 +35,40 @@ const (
 	AccessModeOpen     AccessMode = "open"
 	AccessModeApproval AccessMode = "approval"
 )
+
+// NotesMode controls whether collaborative notes are disabled, restricted to host + approved editors, or open to all.
+type NotesMode string
+
+const (
+	NotesModeOff      NotesMode = "off"
+	NotesModeHostOnly NotesMode = "host_only"
+	NotesModeAll      NotesMode = "all"
+)
+
+// IsValid reports whether m is a supported NotesMode.
+func (m NotesMode) IsValid() bool {
+	return m == NotesModeOff || m == NotesModeHostOnly || m == NotesModeAll
+}
+
+// MeetingNotes holds the persisted CRDT state and plain Markdown snapshot for a meeting.
+type MeetingNotes struct {
+	MeetingID       string    `json:"meeting_id"`
+	YjsState        []byte    `json:"-"`
+	ContentMarkdown string    `json:"content_markdown"`
+	UpdatedBy       string    `json:"updated_by,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// NotesView is the read model returned by GET /api/v1/meetings/{id}/notes.
+type NotesView struct {
+	NotesMode       NotesMode  `json:"notes_mode"`
+	CanEdit         bool       `json:"can_edit"`
+	Editors         []string   `json:"editors"`
+	YjsStateB64     string     `json:"yjs_state_b64,omitempty"`
+	ContentMarkdown string     `json:"content_markdown"`
+	UpdatedBy       string     `json:"updated_by,omitempty"`
+	UpdatedAt       *time.Time `json:"updated_at,omitempty"`
+}
 
 // JoinRequestStatus tracks the decision state of a lobby request for an approval-gated meeting.
 type JoinRequestStatus string
@@ -72,6 +108,7 @@ type Meeting struct {
 	RoomName         string        `json:"room_name"`
 	AllowScreenShare bool          `json:"allow_screen_share"`
 	AccessMode       AccessMode    `json:"access_mode"`
+	NotesMode        NotesMode     `json:"notes_mode"`
 	ScheduledFor     *time.Time    `json:"scheduled_for,omitempty"`
 	DurationMinutes  int           `json:"duration_minutes,omitempty"`
 	EmptySince       *time.Time    `json:"empty_since,omitempty"`

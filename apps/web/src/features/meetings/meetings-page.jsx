@@ -14,7 +14,8 @@ import { AnimatedCheck, EnsoLoader } from '@/components/ui/enso-loader';
 import { ScrollToast } from '@/components/ui/scroll-toast';
 import { InviteDialog } from './invite-dialog';
 import { ScheduleMeetingDialog } from './schedule-meeting-dialog';
-import { ArrowRight, Calendar, ChevronLeft, ChevronRight, Copy, Mail, MoreHorizontal, XCircle } from 'lucide-react';
+import { PastNotesDialog } from './past-notes-dialog';
+import { ArrowRight, Calendar, ChevronLeft, ChevronRight, Copy, FileText, Mail, MoreHorizontal, XCircle } from 'lucide-react';
 
 // Non-uniform shrinking stagger (caps at item 5 so long lists never queue)
 const ROW_DELAYS = ['0ms', '40ms', '75ms', '100ms', '120ms'];
@@ -31,6 +32,7 @@ function formatMeetingRow(m, user) {
     host: isHost ? user?.name || 'You' : 'Host',
     roleLabel: isHost ? 'Hosted' : 'Attended',
     status: m.status,
+    notesMode: m.notes_mode || 'host_only',
     scheduledFor: m.scheduled_for || null,
     scheduledLabel: m.scheduled_for ? formatScheduledDateTime(m.scheduled_for) : null,
     durationMinutes: m.duration_minutes || 60,
@@ -74,6 +76,7 @@ export function MeetingsPage() {
   const [joinError, setJoinError] = useState('');
   const [toast, setToast] = useState(null);
   const [inviteMeeting, setInviteMeeting] = useState(null);
+  const [notesMeeting, setNotesMeeting] = useState(null);
   const [showScheduleDialog, setShowScheduleDialog] = useState(false);
   const [openMenuId, setOpenMenuId] = useState(null);
   const [confirmCancelId, setConfirmCancelId] = useState(null);
@@ -894,19 +897,32 @@ export function MeetingsPage() {
                           </div>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
-                          <span className="text-[var(--ink)]">
-                            {p.pastDateLabel || p.createdAt}
-                          </span>
-                          {p.actualDuration && (
-                            <>
-                              <span className="text-[var(--ink2)]" aria-hidden="true">
-                                &middot;
-                              </span>
-                              <span className="text-[var(--ink2)]">
-                                {p.actualDuration}
-                              </span>
-                            </>
+                        <div className="flex shrink-0 items-center gap-3 text-xs tabular-nums">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[var(--ink)]">
+                              {p.pastDateLabel || p.createdAt}
+                            </span>
+                            {p.actualDuration && (
+                              <>
+                                <span className="text-[var(--ink2)]" aria-hidden="true">
+                                  &middot;
+                                </span>
+                                <span className="text-[var(--ink2)]">
+                                  {p.actualDuration}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          {p.notesMode !== 'off' && (
+                            <button
+                              type="button"
+                              onClick={() => setNotesMeeting(p)}
+                              className="btn-hanko flex h-8 cursor-pointer items-center gap-1.5 border border-[var(--rule)] bg-transparent px-2.5 font-ui text-xs font-medium text-[var(--ink2)] hover:border-[var(--rule-strong)] hover:bg-[var(--bg)] hover:text-[var(--ink)]"
+                              title="View meeting notes"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              <span>Notes</span>
+                            </button>
                           )}
                         </div>
                       </div>
@@ -967,6 +983,10 @@ export function MeetingsPage() {
 
       {inviteMeeting && (
         <InviteDialog meeting={inviteMeeting} onClose={() => setInviteMeeting(null)} />
+      )}
+
+      {notesMeeting && (
+        <PastNotesDialog meeting={notesMeeting} onClose={() => setNotesMeeting(null)} />
       )}
 
       <ScrollToast toast={toast} onDismiss={() => setToast(null)} />

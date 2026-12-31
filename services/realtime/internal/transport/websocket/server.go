@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -16,29 +17,38 @@ import (
 	"kizuna/realtime/internal/chat"
 	"kizuna/realtime/internal/domain"
 	"kizuna/realtime/internal/hub"
+	"kizuna/realtime/internal/pubsub"
 )
 
 var roomSlugRegex = regexp.MustCompile(`^[a-z]{3}-[a-z]{4}-[a-z]{3}$`)
 
 const (
-	authTimeout         = 5 * time.Second
-	opTimeout           = 5 * time.Second
-	preAuthReadLimit    = 1024
-	postAuthReadLimit   = 16384 // Allows up to 2000 JSON-escaped / multi-byte UTF-8 runes + JSON framing
-	writeWait           = 10 * time.Second
-	pongWait            = 60 * time.Second
-	pingPeriod          = 25 * time.Second
-	wsCloseUnauth       = 4001
-	wsCloseTooManyConns = 4008
-	maxPreAuthConns     = 256
-	rateLimitBurst      = 5.0
-	rateLimitPerSecond  = 5.0
+	authTimeout             = 5 * time.Second
+	opTimeout               = 5 * time.Second
+	preAuthReadLimit        = 1024
+	postAuthReadLimit       = 131072 // 128 KB: supports chat frames + up to 64 KB base64 Yjs deltas
+	maxNotesUpdateB64Bytes  = 90 * 1024
+	maxNotesAwarenessBytes  = 8 * 1024
+	writeWait               = 10 * time.Second
+	pongWait                = 60 * time.Second
+	pingPeriod              = 25 * time.Second
+	wsCloseUnauth           = 4001
+	wsCloseTooManyConns     = 4008
+	maxPreAuthConns         = 256
+	rateLimitBurst          = 5.0
+	rateLimitPerSecond      = 5.0
+	notesRateLimitBurst     = 30.0
+	notesRateLimitPerSecond = 20.0
+	awarenessRateBurst      = 20.0
+	awarenessRatePerSecond  = 15.0
 )
 
 type inboundFrame struct {
 	Type    domain.EventType `json:"type"`
 	Token   string           `json:"token,omitempty"`
 	Content string           `json:"content,omitempty"`
+	Update  string           `json:"update,omitempty"`
+	Payload string           `json:"payload,omitempty"`
 }
 
 type authOKFrame struct {
@@ -236,6 +246,9 @@ func (s *Server) readPump(conn *gorillaws.Conn, client *hub.Client, claims *Real
 	})
 
 	limiter := newTokenBucket(rateLimitBurst, rateLimitPerSecond)
+	notesLimiter := newTokenBucket(notesRateLimitBurst, notesRateLimitPerSecond)
+	awarenessLimiter := newTokenBucket(awarenessRateBurst, awarenessRatePerSecond)
+	syncLimiter := newTokenBucket(3, 0.2)
 
 	for {
 		_, raw, err := conn.ReadMessage()
@@ -254,7 +267,36 @@ func (s *Server) readPump(conn *gorillaws.Conn, client *hub.Client, claims *Real
 			continue
 		}
 
-		if frame.Type != domain.EventChatSend {
+		switch frame.Type {
+		case domain.EventNotesSyncRequest:
+			if !syncLimiter.allow(time.Now()) {
+				s.sendClientError(client, "rate_limited", "too many notes sync requests")
+				continue
+			}
+			if shouldClose := s.handleNotesSyncRequest(client, claims); shouldClose {
+				return
+			}
+			continue
+		case domain.EventNotesUpdate:
+			if !notesLimiter.allow(time.Now()) {
+				s.sendClientError(client, "rate_limited", "too many note updates")
+				continue
+			}
+			if shouldClose := s.handleNotesUpdate(client, claims, frame.Update); shouldClose {
+				return
+			}
+			continue
+		case domain.EventNotesAwareness:
+			if !awarenessLimiter.allow(time.Now()) {
+				continue
+			}
+			if shouldClose := s.handleNotesAwareness(client, claims, frame.Payload); shouldClose {
+				return
+			}
+			continue
+		case domain.EventChatSend:
+			// handled below
+		default:
 			continue
 		}
 
@@ -295,6 +337,137 @@ func (s *Server) readPump(conn *gorillaws.Conn, client *hub.Client, claims *Real
 			}
 		}
 	}
+}
+
+func (s *Server) handleNotesSyncRequest(client *hub.Client, claims *RealtimeClaims) bool {
+	broadcaster := s.hub.Broadcaster()
+	if broadcaster == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	permErr := broadcaster.CheckNotesEditPermission(ctx, claims.Room, claims.UserID, claims.Role)
+	if permErr != nil {
+		switch {
+		case errors.Is(permErr, pubsub.ErrParticipantRemoved):
+			cancel()
+			s.sendClientError(client, "participant_removed", permErr.Error())
+			client.CloseWithCode(hub.CloseCodeRemoved, "participant_removed")
+			return true
+		case errors.Is(permErr, pubsub.ErrMeetingEnded):
+			cancel()
+			s.sendClientError(client, "meeting_ended", permErr.Error())
+			client.CloseWithCode(hub.CloseCodeMeetingEnded, "meeting_ended")
+			return true
+		case errors.Is(permErr, pubsub.ErrNotesDisabled):
+			if claims.Role != "host" {
+				cancel()
+				payload, err := json.Marshal(map[string]any{
+					"type":    domain.EventNotesSync,
+					"room":    claims.Room,
+					"updates": []string{},
+				})
+				if err == nil {
+					client.TrySend(payload)
+				}
+				return false
+			}
+		case errors.Is(permErr, pubsub.ErrNotesReadOnly):
+			// Read-only attendees are allowed to sync notes.
+		default:
+			cancel()
+			s.logger.Warn("failed to verify notes sync access",
+				slog.String("room", claims.Room),
+				slog.String("error", permErr.Error()),
+			)
+			return false
+		}
+	}
+	updates, err := broadcaster.GetNotesUpdates(ctx, claims.Room)
+	cancel()
+	if err != nil {
+		s.logger.Warn("failed to load buffered notes updates",
+			slog.String("room", claims.Room),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	payload, err := json.Marshal(map[string]any{
+		"type":    domain.EventNotesSync,
+		"room":    claims.Room,
+		"updates": updates,
+	})
+	if err == nil {
+		client.TrySend(payload)
+	}
+	return false
+}
+
+func (s *Server) handleNotesUpdate(client *hub.Client, claims *RealtimeClaims, updateB64 string) bool {
+	if updateB64 == "" || len(updateB64) > maxNotesUpdateB64Bytes {
+		s.sendClientError(client, "invalid_input", "notes update payload is empty or exceeds size limit")
+		return false
+	}
+	if _, err := base64.StdEncoding.DecodeString(updateB64); err != nil {
+		s.sendClientError(client, "invalid_input", "notes update must be valid base64")
+		return false
+	}
+	broadcaster := s.hub.Broadcaster()
+	if broadcaster == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	err := broadcaster.PublishNotesUpdate(ctx, claims.Room, claims.UserID, claims.Role, updateB64)
+	cancel()
+	if err != nil {
+		switch {
+		case errors.Is(err, pubsub.ErrParticipantRemoved):
+			s.sendClientError(client, "participant_removed", err.Error())
+			client.CloseWithCode(hub.CloseCodeRemoved, "participant_removed")
+			return true
+		case errors.Is(err, pubsub.ErrMeetingEnded):
+			s.sendClientError(client, "meeting_ended", err.Error())
+			client.CloseWithCode(hub.CloseCodeMeetingEnded, "meeting_ended")
+			return true
+		case errors.Is(err, pubsub.ErrNotesDisabled):
+			s.sendClientError(client, "notes_disabled", err.Error())
+		case errors.Is(err, pubsub.ErrNotesReadOnly):
+			s.sendClientError(client, "notes_read_only", err.Error())
+		default:
+			s.logger.Warn("failed to broadcast notes update",
+				slog.String("room", claims.Room),
+				slog.String("error", err.Error()),
+			)
+			s.sendClientError(client, "broadcast_failed", "unable to deliver notes update")
+		}
+	}
+	return false
+}
+
+func (s *Server) handleNotesAwareness(client *hub.Client, claims *RealtimeClaims, payloadB64 string) bool {
+	if payloadB64 == "" || len(payloadB64) > maxNotesAwarenessBytes {
+		return false
+	}
+	if _, err := base64.StdEncoding.DecodeString(payloadB64); err != nil {
+		return false
+	}
+	broadcaster := s.hub.Broadcaster()
+	if broadcaster == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	err := broadcaster.PublishNotesAwareness(ctx, claims.Room, claims.UserID, payloadB64)
+	cancel()
+	if err != nil {
+		if errors.Is(err, pubsub.ErrParticipantRemoved) {
+			client.CloseWithCode(hub.CloseCodeRemoved, "participant_removed")
+			return true
+		}
+		if errors.Is(err, pubsub.ErrMeetingEnded) {
+			client.CloseWithCode(hub.CloseCodeMeetingEnded, "meeting_ended")
+			return true
+		}
+	}
+	return false
 }
 
 // writePump is the sole goroutine permitted to write to conn (gorilla/websocket requirement).

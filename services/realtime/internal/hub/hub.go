@@ -128,6 +128,11 @@ func NewRoomHub(logger *slog.Logger, broadcaster pubsub.Broadcaster) *RoomHub {
 	}
 }
 
+// Broadcaster returns the underlying pubsub Broadcaster used by this RoomHub.
+func (h *RoomHub) Broadcaster() pubsub.Broadcaster {
+	return h.broadcaster
+}
+
 // Join verifies room/user revocation state, registers a client in roomName, and
 // re-verifies revocation after subscribing so concurrent Removal/EndMeeting events
 // cannot slip through the subscribe window (ADR 0005).

@@ -31,7 +31,7 @@ jobs:
         run: npm run lint
 
       - name: Run Frontend Unit Tests
-        run: node --test src/lib/api-error.test.js src/lib/calendar.test.js src/lib/room-code.test.js src/features/meetings/livekit/chat-state.test.js src/features/meetings/livekit/stage-layout.test.js
+        run: node --test src/lib/api-error.test.js src/lib/calendar.test.js src/lib/room-code.test.js src/features/meetings/livekit/chat-state.test.js src/features/meetings/livekit/stage-layout.test.js src/features/meetings/livekit/notes-sync.test.js src/features/meetings/livekit/mic-processor.test.js
 
       - name: Verify production build
         run: npm run build

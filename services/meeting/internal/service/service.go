@@ -34,12 +34,15 @@ const (
 	MaxOpenMeetingsPerHost = 50
 	MaxPendingJoinRequests = 50
 	MaxListOffset          = 1000
+	MaxNotesYjsBytes       = 512 * 1024 // 512 KB compacted Yjs state cap
+	MaxNotesMarkdownBytes  = 200 * 1024 // 200 KB Markdown snapshot cap
 )
 
 type createOptions struct {
 	scheduledFor    *time.Time
 	durationMinutes *int
 	accessMode      domain.AccessMode
+	notesMode       domain.NotesMode
 }
 
 // CreateOption configures optional fields when creating a meeting.
@@ -64,6 +67,13 @@ func WithAccessMode(mode domain.AccessMode) CreateOption {
 	}
 }
 
+// WithNotesMode sets the initial collaborative notes mode ("off", "host_only", or "all").
+func WithNotesMode(mode domain.NotesMode) CreateOption {
+	return func(o *createOptions) {
+		o.notesMode = mode
+	}
+}
+
 // Service defines meeting business capabilities.
 type Service interface {
 	CreateMeeting(ctx context.Context, hostID, title, description string, opts ...CreateOption) (*domain.Meeting, error)
@@ -75,7 +85,10 @@ type Service interface {
 	MuteParticipant(ctx context.Context, idOrRoomName, actorID, targetUserID string) error
 	RemoveParticipant(ctx context.Context, idOrRoomName, actorID, targetUserID string) error
 	UpdateScreenSharePolicy(ctx context.Context, idOrRoomName, actorID string, allow bool) (*domain.Meeting, error)
-	UpdateMeetingSettings(ctx context.Context, idOrRoomName, actorID string, allowScreenShare *bool, accessMode *domain.AccessMode) (*domain.Meeting, error)
+	UpdateMeetingSettings(ctx context.Context, idOrRoomName, actorID string, allowScreenShare *bool, accessMode *domain.AccessMode, notesMode *domain.NotesMode) (*domain.Meeting, error)
+	GetMeetingNotes(ctx context.Context, idOrRoomName, viewerUserID string) (*domain.NotesView, error)
+	SaveMeetingNotes(ctx context.Context, idOrRoomName, actorID string, yjsState []byte, contentMarkdown string) (*domain.MeetingNotes, error)
+	SetMeetingNoteEditor(ctx context.Context, idOrRoomName, actorID, targetUserID string, canEdit bool) ([]string, error)
 	ListPendingJoinRequests(ctx context.Context, idOrRoomName, actorID string) ([]*domain.JoinRequest, error)
 	DecideJoinRequest(ctx context.Context, idOrRoomName, actorID, targetUserID, decision string) (*domain.JoinRequest, error)
 	HandleLiveKitWebhook(ctx context.Context, evt *livekit.WebhookEvent) error
@@ -184,6 +197,14 @@ func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, descr
 		return nil, fmt.Errorf("%w: access_mode must be open or approval", domain.ErrInvalidInput)
 	}
 
+	notesMode := cfg.notesMode
+	if notesMode == "" {
+		notesMode = domain.NotesModeHostOnly
+	}
+	if !notesMode.IsValid() {
+		return nil, fmt.Errorf("%w: notes_mode must be off, host_only, or all", domain.ErrInvalidInput)
+	}
+
 	openCount, err := s.repo.CountOpenMeetingsByHost(ctx, hostID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check open meeting limit: %w", err)
@@ -206,6 +227,7 @@ func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, descr
 		RoomName:         domain.GenerateRoomSlug(),
 		AllowScreenShare: true,
 		AccessMode:       accessMode,
+		NotesMode:        notesMode,
 		ScheduledFor:     cfg.scheduledFor,
 		DurationMinutes:  durationMinutes,
 		CreatedAt:        now,
@@ -214,6 +236,17 @@ func (s *MeetingService) CreateMeeting(ctx context.Context, hostID, title, descr
 
 	if err := s.repo.CreateMeeting(ctx, meeting); err != nil {
 		return nil, fmt.Errorf("failed to persist meeting: %w", err)
+	}
+
+	// Prime Redis notes_mode mirror when created with a non-default mode ("all"/"off")
+	// so services/realtime enforces it from the first WebSocket connection.
+	if meeting.NotesMode != domain.NotesModeHostOnly {
+		s.publishControlBestEffort(ctx, &events.ControlEvent{
+			Type:      events.TypeNotesPolicy,
+			Room:      meeting.RoomName,
+			ActorID:   meeting.HostID,
+			NotesMode: string(meeting.NotesMode),
+		})
 	}
 
 	return meeting, nil
@@ -554,18 +587,21 @@ func (s *MeetingService) RemoveParticipant(ctx context.Context, idOrRoomName, ac
 }
 
 func (s *MeetingService) UpdateScreenSharePolicy(ctx context.Context, idOrRoomName, actorID string, allow bool) (*domain.Meeting, error) {
-	return s.UpdateMeetingSettings(ctx, idOrRoomName, actorID, &allow, nil)
+	return s.UpdateMeetingSettings(ctx, idOrRoomName, actorID, &allow, nil, nil)
 }
 
-func (s *MeetingService) UpdateMeetingSettings(ctx context.Context, idOrRoomName, actorID string, allowScreenShare *bool, accessMode *domain.AccessMode) (*domain.Meeting, error) {
+func (s *MeetingService) UpdateMeetingSettings(ctx context.Context, idOrRoomName, actorID string, allowScreenShare *bool, accessMode *domain.AccessMode, notesMode *domain.NotesMode) (*domain.Meeting, error) {
 	if idOrRoomName == "" || actorID == "" {
 		return nil, domain.ErrInvalidInput
 	}
-	if allowScreenShare == nil && accessMode == nil {
+	if allowScreenShare == nil && accessMode == nil && notesMode == nil {
 		return nil, fmt.Errorf("%w: at least one setting is required", domain.ErrInvalidInput)
 	}
 	if accessMode != nil && *accessMode != domain.AccessModeOpen && *accessMode != domain.AccessModeApproval {
 		return nil, fmt.Errorf("%w: access_mode must be open or approval", domain.ErrInvalidInput)
+	}
+	if notesMode != nil && !notesMode.IsValid() {
+		return nil, fmt.Errorf("%w: notes_mode must be off, host_only, or all", domain.ErrInvalidInput)
 	}
 
 	meeting, err := s.repo.GetMeetingByIDOrRoomName(ctx, idOrRoomName)
@@ -621,7 +657,212 @@ func (s *MeetingService) UpdateMeetingSettings(ctx context.Context, idOrRoomName
 		})
 	}
 
+	if notesMode != nil {
+		mode := *notesMode
+		if err := s.repo.UpdateNotesMode(ctx, meeting.ID, mode); err != nil {
+			return nil, err
+		}
+		meeting.NotesMode = mode
+
+		s.publishControlBestEffort(ctx, &events.ControlEvent{
+			Type:      events.TypeNotesPolicy,
+			Room:      meeting.RoomName,
+			ActorID:   actorID,
+			NotesMode: string(mode),
+		})
+	}
+
 	return meeting, nil
+}
+
+func (s *MeetingService) canUserEditNotes(ctx context.Context, meeting *domain.Meeting, userID string) (bool, error) {
+	if meeting.Status == domain.StatusEnded {
+		return false, nil
+	}
+	mode := meeting.NotesMode
+	if mode == "" {
+		mode = domain.NotesModeHostOnly
+	}
+	if mode == domain.NotesModeOff {
+		return false, nil
+	}
+	if meeting.HostID == userID {
+		return true, nil
+	}
+	if mode == domain.NotesModeAll {
+		return true, nil
+	}
+	return s.repo.IsNoteEditor(ctx, meeting.ID, userID)
+}
+
+func (s *MeetingService) GetMeetingNotes(ctx context.Context, idOrRoomName, viewerUserID string) (*domain.NotesView, error) {
+	if idOrRoomName == "" || viewerUserID == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	meeting, err := s.repo.GetMeetingByIDOrRoomName(ctx, idOrRoomName)
+	if err != nil {
+		return nil, err
+	}
+	if meeting.HostID != viewerUserID {
+		removed, err := s.repo.IsParticipantRemoved(ctx, meeting.ID, viewerUserID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check participant removal: %w", err)
+		}
+		if removed {
+			return nil, domain.ErrParticipantRemoved
+		}
+		joined, err := s.repo.HasParticipantJoined(ctx, meeting.ID, viewerUserID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check participant membership: %w", err)
+		}
+		if !joined {
+			return nil, domain.ErrForbidden
+		}
+	}
+
+	mode := meeting.NotesMode
+	if mode == "" {
+		mode = domain.NotesModeHostOnly
+	}
+
+	// When notes are turned off, non-hosts see a clean disabled state without leaking saved content.
+	if mode == domain.NotesModeOff && meeting.HostID != viewerUserID {
+		return &domain.NotesView{
+			NotesMode: domain.NotesModeOff,
+			CanEdit:   false,
+			Editors:   []string{},
+		}, nil
+	}
+
+	editors, err := s.repo.ListNoteEditors(ctx, meeting.ID)
+	if err != nil {
+		return nil, err
+	}
+	canEdit, err := s.canUserEditNotes(ctx, meeting, viewerUserID)
+	if err != nil {
+		return nil, err
+	}
+	notes, err := s.repo.GetMeetingNotes(ctx, meeting.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	view := &domain.NotesView{
+		NotesMode: mode,
+		CanEdit:   canEdit,
+		Editors:   editors,
+	}
+	if notes != nil {
+		if len(notes.YjsState) > 0 {
+			view.YjsStateB64 = base64.StdEncoding.EncodeToString(notes.YjsState)
+		}
+		view.ContentMarkdown = notes.ContentMarkdown
+		view.UpdatedBy = notes.UpdatedBy
+		t := notes.UpdatedAt
+		view.UpdatedAt = &t
+	}
+	return view, nil
+}
+
+func (s *MeetingService) SaveMeetingNotes(ctx context.Context, idOrRoomName, actorID string, yjsState []byte, contentMarkdown string) (*domain.MeetingNotes, error) {
+	if idOrRoomName == "" || actorID == "" {
+		return nil, domain.ErrInvalidInput
+	}
+	if len(yjsState) > MaxNotesYjsBytes {
+		return nil, fmt.Errorf("%w: yjs_state exceeds %d bytes", domain.ErrInvalidInput, MaxNotesYjsBytes)
+	}
+	if len(contentMarkdown) > MaxNotesMarkdownBytes {
+		return nil, fmt.Errorf("%w: content_markdown exceeds %d bytes", domain.ErrInvalidInput, MaxNotesMarkdownBytes)
+	}
+
+	meeting, err := s.repo.GetMeetingByIDOrRoomName(ctx, idOrRoomName)
+	if err != nil {
+		return nil, err
+	}
+	if meeting.Status == domain.StatusEnded {
+		return nil, domain.ErrMeetingEnded
+	}
+	if meeting.Status != domain.StatusActive {
+		return nil, domain.ErrMeetingNotActive
+	}
+	mode := meeting.NotesMode
+	if mode == "" {
+		mode = domain.NotesModeHostOnly
+	}
+	if mode == domain.NotesModeOff {
+		return nil, domain.ErrNotesDisabled
+	}
+
+	if meeting.HostID != actorID {
+		removed, err := s.repo.IsParticipantRemoved(ctx, meeting.ID, actorID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check participant removal: %w", err)
+		}
+		if removed {
+			return nil, domain.ErrParticipantRemoved
+		}
+		joined, err := s.repo.HasParticipantJoined(ctx, meeting.ID, actorID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check participant membership: %w", err)
+		}
+		if !joined {
+			return nil, domain.ErrForbidden
+		}
+	}
+
+	canEdit, err := s.canUserEditNotes(ctx, meeting, actorID)
+	if err != nil {
+		return nil, err
+	}
+	if !canEdit {
+		return nil, domain.ErrNotesReadOnly
+	}
+
+	record := &domain.MeetingNotes{
+		MeetingID:       meeting.ID,
+		YjsState:        yjsState,
+		ContentMarkdown: contentMarkdown,
+		UpdatedBy:       actorID,
+		UpdatedAt:       time.Now().UTC(),
+	}
+	if err := s.repo.UpsertMeetingNotes(ctx, record); err != nil {
+		return nil, err
+	}
+	return record, nil
+}
+
+func (s *MeetingService) SetMeetingNoteEditor(ctx context.Context, idOrRoomName, actorID, targetUserID string, canEdit bool) ([]string, error) {
+	if idOrRoomName == "" || actorID == "" || !domain.IsValidUUID(targetUserID) {
+		return nil, domain.ErrInvalidInput
+	}
+	meeting, err := s.repo.GetMeetingByIDOrRoomName(ctx, idOrRoomName)
+	if err != nil {
+		return nil, err
+	}
+	if meeting.HostID != actorID {
+		return nil, domain.ErrForbidden
+	}
+	if meeting.Status == domain.StatusEnded {
+		return nil, domain.ErrMeetingEnded
+	}
+	if targetUserID == meeting.HostID {
+		return nil, domain.ErrCannotTargetHost
+	}
+
+	if err := s.repo.SetNoteEditor(ctx, meeting.ID, targetUserID, actorID, canEdit); err != nil {
+		return nil, err
+	}
+
+	allowCopy := canEdit
+	s.publishControlBestEffort(ctx, &events.ControlEvent{
+		Type:         events.TypeNotesEditorUpdated,
+		Room:         meeting.RoomName,
+		ActorID:      actorID,
+		TargetID:     targetUserID,
+		CanEditNotes: &allowCopy,
+	})
+
+	return s.repo.ListNoteEditors(ctx, meeting.ID)
 }
 
 func (s *MeetingService) ListPendingJoinRequests(ctx context.Context, idOrRoomName, actorID string) ([]*domain.JoinRequest, error) {
