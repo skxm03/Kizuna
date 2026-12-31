@@ -13,8 +13,6 @@ import {
   MonitorOff,
   MonitorUp,
   RefreshCw,
-  UserMinus,
-  UserPlus,
   Volume2,
   WifiOff,
 } from 'lucide-react';
@@ -30,12 +28,16 @@ import { useMeetingChat } from './use-meeting-chat';
 import { useCollaborativeNotes } from './use-collaborative-notes';
 import { classifyDisconnectReason } from './chat-state';
 
+const PEER_JOIN_SOUND_MAX_PARTICIPANTS = 5;
+
 const MEETING_SOUNDS = {
-  join: { url: '/sounds/zen-start.mp3', volume: 0.55, rate: 1.0 },
-  leave: { url: '/sounds/zen-stop.mp3', volume: 0.55, rate: 1.0 },
-  message: { url: '/sounds/zen-notification.mp3', volume: 0.55, rate: 1.0 },
-  shareStart: { url: '/sounds/zen-start.mp3', volume: 0.42, rate: 1.25 },
-  shareStop: { url: '/sounds/zen-stop.mp3', volume: 0.42, rate: 1.25 },
+  join: { url: '/sounds/zen-start.mp3', volume: 0.5, cooldownMs: 1200 },
+  leave: { url: '/sounds/zen-stop.mp3', volume: 0.5, cooldownMs: 1200 },
+  peerJoin: { url: '/sounds/zen-select.mp3', volume: 0.3, cooldownMs: 1500 },
+  message: { url: '/sounds/zen-reaction.mp3', volume: 0.48, cooldownMs: 1200 },
+  knock: { url: '/sounds/zen-reaction.mp3', volume: 0.5, cooldownMs: 1200 },
+  shareStart: { url: '/sounds/zen-expand.mp3', volume: 0.38, cooldownMs: 400 },
+  shareStop: { url: '/sounds/zen-collapse.mp3', volume: 0.38, cooldownMs: 400 },
 };
 const meetingSoundCache = {};
 const meetingSoundLastPlayed = {};
@@ -48,7 +50,6 @@ function preloadMeetingSounds() {
       const audio = new Audio(cfg.url);
       audio.preload = 'auto';
       audio.volume = cfg.volume;
-      audio.playbackRate = cfg.rate;
       audio.load();
       meetingSoundCache[kind] = audio;
     } catch {
@@ -61,7 +62,7 @@ function playMeetingSound(kind) {
   const cfg = MEETING_SOUNDS[kind];
   if (!cfg || typeof Audio === 'undefined') return;
   const now = Date.now();
-  const cooldownMs = kind === 'leave' ? 1200 : 250;
+  const cooldownMs = cfg.cooldownMs ?? 250;
   if (now - (meetingSoundLastPlayed[kind] || 0) < cooldownMs) return;
   meetingSoundLastPlayed[kind] = now;
 
@@ -73,7 +74,6 @@ function playMeetingSound(kind) {
       meetingSoundCache[kind] = audio;
     }
     audio.volume = cfg.volume;
-    audio.playbackRate = cfg.rate;
     audio.currentTime = 0;
     audio.play()?.catch(() => {});
   } catch {
@@ -298,103 +298,64 @@ function AnimatedOverlayChip({ closing = false, fromY = -6, className = '', chil
 }
 
 /**
- * Listens to LiveKit ParticipantConnected / ParticipantDisconnected events
- * (which only fire for peers joining/leaving AFTER local connect) and renders
- * subtle auto-dismissing notifications with smooth GSAP enter/exit.
+ * Headless room listener for subtle in-call audio cues (Google Meet rules + screen share):
+ * - Peer join plays soft select cue only while total room size <= 5 (peer leave is silent).
+ * - Screen share start/stop play expand/collapse cues.
+ * - Initial connect and reconnects suppress cues briefly to avoid sync bursts.
  */
-function JoinLeaveToasts() {
+function RoomSoundEffects() {
   const room = useRoomContext();
-  const [toasts, setToasts] = useState([]);
-  const timersRef = useRef(new Map());
+  const muteUntilRef = useRef(0);
 
   useEffect(() => {
     if (!room) return undefined;
+    muteUntilRef.current = Date.now() + 1000;
 
-    const pushToast = (kind, participant) => {
-      const name = participant?.name || participant?.identity || 'A participant';
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-2), { id, kind, name, closing: false }]);
-
-      const fadeTimer = window.setTimeout(() => {
-        setToasts((prev) =>
-          prev.map((t) => (t.id === id ? { ...t, closing: true } : t))
-        );
-        const removeTimer = window.setTimeout(() => {
-          setToasts((prev) => prev.filter((t) => t.id !== id));
-          timersRef.current.delete(`${id}-rm`);
-        }, 160);
-        timersRef.current.set(`${id}-rm`, removeTimer);
-        timersRef.current.delete(id);
-      }, 3350);
-      timersRef.current.set(id, fadeTimer);
-    };
-
-    const onConnected = (p) => {
-      pushToast('joined', p);
-      playMeetingSound('join');
-    };
-    const onDisconnected = (p) => {
-      pushToast('left', p);
-      playMeetingSound('leave');
+    const onConnected = () => {
+      if (Date.now() < muteUntilRef.current) return;
+      if (room.numParticipants <= PEER_JOIN_SOUND_MAX_PARTICIPANTS) {
+        playMeetingSound('peerJoin');
+      }
     };
     const onTrackPublished = (pub) => {
+      if (Date.now() < muteUntilRef.current) return;
       if (pub?.source === Track.Source.ScreenShare) {
         playMeetingSound('shareStart');
       }
     };
     const onTrackUnpublished = (pub) => {
+      if (Date.now() < muteUntilRef.current) return;
       if (pub?.source === Track.Source.ScreenShare) {
         playMeetingSound('shareStop');
       }
     };
+    const onRoomConnected = () => {
+      muteUntilRef.current = Date.now() + 1000;
+    };
+    const onReconnected = () => {
+      muteUntilRef.current = Date.now() + 1500;
+    };
 
+    room.on(RoomEvent.Connected, onRoomConnected);
     room.on(RoomEvent.ParticipantConnected, onConnected);
-    room.on(RoomEvent.ParticipantDisconnected, onDisconnected);
     room.on(RoomEvent.LocalTrackPublished, onTrackPublished);
     room.on(RoomEvent.LocalTrackUnpublished, onTrackUnpublished);
     room.on(RoomEvent.TrackPublished, onTrackPublished);
     room.on(RoomEvent.TrackUnpublished, onTrackUnpublished);
+    room.on(RoomEvent.Reconnected, onReconnected);
 
-    const activeTimers = timersRef.current;
     return () => {
+      room.off(RoomEvent.Connected, onRoomConnected);
       room.off(RoomEvent.ParticipantConnected, onConnected);
-      room.off(RoomEvent.ParticipantDisconnected, onDisconnected);
       room.off(RoomEvent.LocalTrackPublished, onTrackPublished);
       room.off(RoomEvent.LocalTrackUnpublished, onTrackUnpublished);
       room.off(RoomEvent.TrackPublished, onTrackPublished);
       room.off(RoomEvent.TrackUnpublished, onTrackUnpublished);
-      activeTimers.forEach((t) => window.clearTimeout(t));
-      activeTimers.clear();
+      room.off(RoomEvent.Reconnected, onReconnected);
     };
   }, [room]);
 
-  if (toasts.length === 0) return null;
-
-  return (
-    <div
-      aria-live="polite"
-      className="pointer-events-none absolute top-3 left-3 z-30 flex flex-col gap-1.5"
-    >
-      {toasts.map((t) => (
-        <AnimatedOverlayChip
-          key={t.id}
-          closing={t.closing}
-          fromY={-6}
-          className="flex items-center gap-2 border border-[var(--rule-strong)] bg-[var(--bg)]/95 px-3 py-1.5 text-xs text-[var(--ink)]"
-        >
-          {t.kind === 'joined' ? (
-            <UserPlus className="h-3.5 w-3.5 text-[var(--ok)]" />
-          ) : (
-            <UserMinus className="h-3.5 w-3.5 text-[var(--ink2)]" />
-          )}
-          <span>
-            <strong className="font-semibold">{t.name}</strong>{' '}
-            {t.kind === 'joined' ? 'joined the meeting' : 'left the meeting'}
-          </span>
-        </AnimatedOverlayChip>
-      ))}
-    </div>
-  );
+  return null;
 }
 
 function EndMeetingDialog({ open, onCancel, onConfirm, isEnding, error }) {
@@ -953,7 +914,7 @@ export function ActiveMeetingWorkspace({
                 },
               ];
             });
-            playMeetingSound('message');
+            playMeetingSound('knock');
           }
           break;
         case 'join_request_resolved':
@@ -1528,7 +1489,7 @@ export function ActiveMeetingWorkspace({
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[var(--s1)]/40">
-        <JoinLeaveToasts />
+        <RoomSoundEffects />
         <ControlNoticeToasts notices={controlNotices} />
 
         {isHost &&

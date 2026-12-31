@@ -5,6 +5,9 @@ export const WS_CLOSE_MEETING_ENDED = 4004;
 export const WS_CLOSE_TOO_MANY_CONNS = 4008;
 
 const MAX_LOCAL_MESSAGES = 500;
+const CHAT_GROUP_MAX_MESSAGES = 5;
+const CHAT_GROUP_MAX_GAP_MS = 3 * 60_000;
+const CHAT_GROUP_MAX_SPAN_MS = 5 * 60_000;
 
 /**
  * Inserts a live chat message deduplicated by id/seq and sorted canonically by server seq.
@@ -49,6 +52,72 @@ export function formatChatTime(sentAt) {
   const date = sentAt ? new Date(sentAt) : new Date();
   if (Number.isNaN(date.getTime())) return '';
   return date.toTimeString().slice(0, 5);
+}
+
+function isSameLocalDay(a, b) {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+/**
+ * Groups consecutive messages from the same sender (Discord-style) within a
+ * per-message gap, total group time span, and max message count.
+ */
+export function groupChatMessages(
+  messages,
+  {
+    maxMessages = CHAT_GROUP_MAX_MESSAGES,
+    maxGapMs = CHAT_GROUP_MAX_GAP_MS,
+    maxSpanMs = CHAT_GROUP_MAX_SPAN_MS,
+  } = {}
+) {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+
+  const groups = [];
+  let firstMs = NaN;
+  let lastMs = NaN;
+
+  for (const msg of messages) {
+    const prevGroup = groups[groups.length - 1];
+    const msgDate = msg.sent_at ? new Date(msg.sent_at) : null;
+    const msgMs =
+      msgDate && !Number.isNaN(msgDate.getTime()) ? msgDate.getTime() : NaN;
+
+    const canAppend =
+      prevGroup &&
+      msg.sender_id &&
+      prevGroup.sender_id === msg.sender_id &&
+      prevGroup.sender_role === msg.sender_role &&
+      prevGroup.messages.length < maxMessages &&
+      Number.isFinite(msgMs) &&
+      Number.isFinite(firstMs) &&
+      Number.isFinite(lastMs) &&
+      msgMs >= lastMs &&
+      msgMs - lastMs <= maxGapMs &&
+      msgMs - firstMs <= maxSpanMs &&
+      isSameLocalDay(new Date(firstMs), msgDate);
+
+    if (canAppend) {
+      prevGroup.messages.push(msg);
+      lastMs = msgMs;
+    } else {
+      groups.push({
+        key: msg.id || msg.seq,
+        sender_id: msg.sender_id,
+        sender_name: msg.sender_name,
+        sender_role: msg.sender_role,
+        sent_at: msg.sent_at,
+        messages: [msg],
+      });
+      firstMs = msgMs;
+      lastMs = msgMs;
+    }
+  }
+
+  return groups;
 }
 
 // Static import.meta.env.VITE_API_URL access is required for Vite's build-time replacement;

@@ -32,7 +32,7 @@ import {
   getParticipantTone,
   resolveParticipantRole,
 } from './stage-layout';
-import { MAX_CHAT_LENGTH, formatChatTime } from './chat-state';
+import { MAX_CHAT_LENGTH, formatChatTime, groupChatMessages } from './chat-state';
 
 const CollaborativeNotesEditor = lazy(() =>
   import('./collaborative-notes-editor').then((m) => ({
@@ -766,6 +766,10 @@ function ChatPanel({ chat, currentUserId, draft, onDraftChange }) {
 
   const draftLen = Array.from(draft).length;
   const isDisconnected = chat.status !== 'connected';
+  const messageGroups = useMemo(
+    () => groupChatMessages(chat.messages),
+    [chat.messages]
+  );
 
   return (
     <div className="relative flex flex-1 flex-col justify-between overflow-hidden p-4">
@@ -785,35 +789,56 @@ function ChatPanel({ chat, currentUserId, draft, onDraftChange }) {
       <div
         ref={listRef}
         onScroll={handleScroll}
-        className="flex-1 space-y-3 overflow-y-auto pr-1"
+        className="flex-1 space-y-3.5 overflow-y-auto pr-1"
       >
-        {chat.messages.length === 0 ? (
+        {messageGroups.length === 0 ? (
           <p className="py-8 text-center text-xs leading-relaxed text-[var(--ink2)]">
             Messages are visible only to people currently in the meeting and are
             cleared when the meeting ends.
           </p>
         ) : (
-          chat.messages.map((m) => {
-            const isSelf = m.sender_id === currentUserId;
+          messageGroups.map((group) => {
+            const isSelf = group.sender_id === currentUserId;
             return (
-              <div key={m.id || m.seq} className="text-xs leading-relaxed">
+              <div key={group.key} className="text-xs leading-relaxed">
                 <div className="mb-0.5 flex items-baseline justify-between gap-2">
                   <span className="truncate font-semibold text-[var(--ink)]">
-                    {m.sender_name || 'Attendee'}
+                    {group.sender_name || 'Attendee'}
                     {isSelf ? ' (You)' : ''}
-                    {m.sender_role === 'host' && (
+                    {group.sender_role === 'host' && (
                       <span className="ml-1.5 font-normal text-[var(--red-text)]">
                         Host
                       </span>
                     )}
                   </span>
                   <span className="shrink-0 text-[11px] tabular-nums text-[var(--ink2)]">
-                    {formatChatTime(m.sent_at)}
+                    {formatChatTime(group.sent_at)}
                   </span>
                 </div>
-                <p className="whitespace-pre-wrap break-words text-[var(--ink)]">
-                  {m.content}
-                </p>
+                <div className="space-y-1">
+                  {group.messages.map((m, idx) =>
+                    idx === 0 ? (
+                      <p
+                        key={m.id || m.seq}
+                        className="whitespace-pre-wrap break-words text-[var(--ink)]"
+                      >
+                        {m.content}
+                      </p>
+                    ) : (
+                      <div
+                        key={m.id || m.seq}
+                        className="group flex items-baseline justify-between gap-2"
+                      >
+                        <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[var(--ink)]">
+                          {m.content}
+                        </p>
+                        <span className="shrink-0 text-[10px] tabular-nums text-[var(--ink2)] opacity-0 transition-opacity [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100">
+                          {formatChatTime(m.sent_at)}
+                        </span>
+                      </div>
+                    )
+                  )}
+                </div>
               </div>
             );
           })

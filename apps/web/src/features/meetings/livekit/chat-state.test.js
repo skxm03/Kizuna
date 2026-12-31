@@ -5,6 +5,7 @@ import {
   WS_CLOSE_REMOVED,
   WS_CLOSE_MEETING_ENDED,
   mergeChatMessage,
+  groupChatMessages,
   validateChatInput,
   buildChatWebSocketURL,
   classifyControlFrame,
@@ -250,5 +251,112 @@ describe('classifyDisconnectReason', () => {
     assert.equal(classifyDisconnectReason(10), 'recoverable');
     assert.equal(classifyDisconnectReason(14), 'recoverable');
     assert.equal(classifyDisconnectReason(15), 'recoverable');
+  });
+});
+
+describe('groupChatMessages', () => {
+  const makeMsg = (seq, sender_id, offsetSec, extra = {}) => ({
+    id: `m-${seq}`,
+    seq,
+    sender_id,
+    sender_name: sender_id === 'u1' ? 'Alice' : 'Bob',
+    sender_role: extra.sender_role ?? 'attendee',
+    sent_at: new Date(2026, 5, 10, 14, 0, offsetSec).toISOString(),
+    content: `msg ${seq}`,
+    ...extra,
+  });
+
+  it('groups consecutive same-sender messages and splits on sender/role change', () => {
+    const groups = groupChatMessages([
+      makeMsg(1, 'u1', 0),
+      makeMsg(2, 'u1', 30),
+      makeMsg(3, 'u2', 40),
+      makeMsg(4, 'u2', 50, { sender_role: 'host' }),
+    ]);
+
+    assert.equal(groups.length, 3);
+    assert.deepEqual(
+      groups[0].messages.map((m) => m.seq),
+      [1, 2]
+    );
+    assert.deepEqual(
+      groups[1].messages.map((m) => m.seq),
+      [3]
+    );
+    assert.deepEqual(
+      groups[2].messages.map((m) => m.seq),
+      [4]
+    );
+  });
+
+  it('splits after maxMessages consecutive messages', () => {
+    const msgs = [1, 2, 3, 4, 5, 6].map((seq) => makeMsg(seq, 'u1', seq * 10));
+    const groups = groupChatMessages(msgs);
+
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].messages.length, 5);
+    assert.deepEqual(
+      groups[1].messages.map((m) => m.seq),
+      [6]
+    );
+  });
+
+  it('splits when gap exceeds maxGapMs or total span exceeds maxSpanMs', () => {
+    const gapGroups = groupChatMessages([
+      makeMsg(1, 'u1', 0),
+      makeMsg(2, 'u1', 181), // > 3 min gap
+    ]);
+    assert.equal(gapGroups.length, 2);
+
+    // 2 min apart each -> within 3 min gap, but 4th is at 6 min > 5 min span
+    const spanGroups = groupChatMessages([
+      makeMsg(1, 'u1', 0),
+      makeMsg(2, 'u1', 120),
+      makeMsg(3, 'u1', 240),
+      makeMsg(4, 'u1', 360),
+    ]);
+    assert.equal(spanGroups.length, 2);
+    assert.deepEqual(
+      spanGroups[0].messages.map((m) => m.seq),
+      [1, 2, 3]
+    );
+    assert.deepEqual(
+      spanGroups[1].messages.map((m) => m.seq),
+      [4]
+    );
+  });
+
+  it('splits cleanly across midnight or invalid timestamps', () => {
+    const groups = groupChatMessages([
+      {
+        id: 'a',
+        seq: 1,
+        sender_id: 'u1',
+        sender_name: 'Alice',
+        sender_role: 'attendee',
+        sent_at: new Date(2026, 5, 10, 23, 59, 30).toISOString(),
+        content: 'before midnight',
+      },
+      {
+        id: 'b',
+        seq: 2,
+        sender_id: 'u1',
+        sender_name: 'Alice',
+        sender_role: 'attendee',
+        sent_at: new Date(2026, 5, 11, 0, 0, 10).toISOString(),
+        content: 'after midnight',
+      },
+      {
+        id: 'c',
+        seq: 3,
+        sender_id: 'u1',
+        sender_name: 'Alice',
+        sender_role: 'attendee',
+        sent_at: 'invalid-date',
+        content: 'bad ts',
+      },
+    ]);
+
+    assert.equal(groups.length, 3);
   });
 });

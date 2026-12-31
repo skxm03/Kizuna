@@ -32,6 +32,7 @@ export function useMeetingChat({
 
   const wsRef = useRef(null);
   const isChatOpenRef = useRef(isChatOpen);
+  const unreadCountRef = useRef(0);
   const currentUserIdRef = useRef(currentUserId);
   const onControlEventRef = useRef(onControlEvent);
   const onUnreadMessageRef = useRef(onUnreadMessage);
@@ -49,6 +50,7 @@ export function useMeetingChat({
   useEffect(() => {
     isChatOpenRef.current = isChatOpen;
     if (isChatOpen) {
+      unreadCountRef.current = 0;
       setUnreadCount(0);
     }
   }, [isChatOpen]);
@@ -71,6 +73,7 @@ export function useMeetingChat({
 
   useEffect(() => {
     seenKeysRef.current = new Set();
+    unreadCountRef.current = 0;
     setMessages([]);
     setUnreadCount(0);
   }, [roomName]);
@@ -183,8 +186,13 @@ export function useMeetingChat({
             frame.sender_id &&
             frame.sender_id !== currentUserIdRef.current
           ) {
-            setUnreadCount((c) => c + 1);
-            onUnreadMessageRef.current?.(frame);
+            // Ping only on 0 -> 1 unread; subsequent messages update badge silently until Chat opens
+            const isFirstUnread = unreadCountRef.current === 0;
+            unreadCountRef.current += 1;
+            setUnreadCount(unreadCountRef.current);
+            if (isFirstUnread) {
+              onUnreadMessageRef.current?.(frame);
+            }
           }
           return;
         }
