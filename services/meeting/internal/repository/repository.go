@@ -27,7 +27,7 @@ type Repository interface {
 	IsNoteEditor(ctx context.Context, meetingID, userID string) (bool, error)
 	RecordParticipantJoin(ctx context.Context, p *domain.Participant) error
 	HasParticipantJoined(ctx context.Context, meetingID, userID string) (bool, error)
-	RecordParticipantLeave(ctx context.Context, meetingID, userID string, leftAt time.Time) error
+	RecordParticipantLeave(ctx context.Context, meetingID, userID string, leftAt time.Time) (bool, error)
 	CloseAllOpenParticipants(ctx context.Context, meetingID string, leftAt time.Time) error
 	RecordParticipantRemoval(ctx context.Context, meetingID, userID, removedBy string, removedAt time.Time) error
 	IsParticipantRemoved(ctx context.Context, meetingID, userID string) (bool, error)
@@ -39,6 +39,7 @@ type Repository interface {
 	SetMeetingEmptySince(ctx context.Context, meetingID string, emptySince *time.Time) error
 	ClearEmptySinceIfActive(ctx context.Context, meetingID string) (bool, error)
 	MarkMeetingEmptyIfNoActiveParticipants(ctx context.Context, meetingID string, emptySince time.Time) error
+	EndActiveMeetingIfNoActiveParticipants(ctx context.Context, meetingID string, endedAt time.Time) (bool, error)
 	FindExpiredEmptyMeetings(ctx context.Context, cutoff time.Time, limit int) ([]*domain.Meeting, error)
 	TransitionActiveMeetingToEndedIfStillEmpty(ctx context.Context, meetingID string, cutoff, endedAt time.Time) (bool, error)
 	ExpireStaleScheduledMeetings(ctx context.Context, cutoff, endedAt time.Time) ([]*domain.Meeting, error)
@@ -305,19 +306,21 @@ func (r *MemoryRepository) RecordParticipantJoin(ctx context.Context, p *domain.
 	return nil
 }
 
-func (r *MemoryRepository) RecordParticipantLeave(ctx context.Context, meetingID, userID string, leftAt time.Time) error {
+func (r *MemoryRepository) RecordParticipantLeave(_ context.Context, meetingID, userID string, leftAt time.Time) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	list := r.participants[meetingID]
 	cutoff := leftAt.Add(2 * time.Second)
+	closed := false
 	for _, p := range list {
 		if p.UserID == userID && p.LeftAt == nil && !p.JoinedAt.After(cutoff) {
 			t := leftAt
 			p.LeftAt = &t
+			closed = true
 		}
 	}
-	return nil
+	return closed, nil
 }
 
 func (r *MemoryRepository) CloseAllOpenParticipants(_ context.Context, meetingID string, leftAt time.Time) error {
@@ -386,6 +389,29 @@ func (r *MemoryRepository) MarkMeetingEmptyIfNoActiveParticipants(_ context.Cont
 		m.UpdatedAt = time.Now()
 	}
 	return nil
+}
+
+func (r *MemoryRepository) EndActiveMeetingIfNoActiveParticipants(_ context.Context, meetingID string, endedAt time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	m, ok := r.meetings[meetingID]
+	if !ok || m.Status != domain.StatusActive {
+		return false, nil
+	}
+	for _, p := range r.participants[meetingID] {
+		if p.LeftAt == nil {
+			return false, nil
+		}
+	}
+	t := endedAt
+	m.Status = domain.StatusEnded
+	if m.EndedAt == nil {
+		m.EndedAt = &t
+	}
+	m.EmptySince = nil
+	m.UpdatedAt = time.Now()
+	return true, nil
 }
 
 func (r *MemoryRepository) FindExpiredEmptyMeetings(_ context.Context, cutoff time.Time, limit int) ([]*domain.Meeting, error) {

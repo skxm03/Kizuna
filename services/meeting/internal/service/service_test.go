@@ -217,9 +217,12 @@ func TestMeetingService(t *testing.T) {
 	})
 
 	t.Run("Attendee leaving does NOT end the meeting", func(t *testing.T) {
-		err := svc.LeaveMeeting(ctx, createdMeeting.RoomName, attendeeUser.UserID)
+		ended, err := svc.LeaveMeeting(ctx, createdMeeting.RoomName, attendeeUser.UserID)
 		if err != nil {
 			t.Fatalf("failed to record leave: %v", err)
+		}
+		if ended {
+			t.Fatalf("expected ended=false while host remains in meeting")
 		}
 
 		// Ensure meeting is still active
@@ -254,6 +257,95 @@ func TestMeetingService(t *testing.T) {
 		}
 		if m.EndedAt == nil {
 			t.Errorf("expected ended_at timestamp to be set")
+		}
+	})
+
+	t.Run("Last remaining participant leaving ends the meeting immediately", func(t *testing.T) {
+		rm := &fakeRoomManager{}
+		pub := &fakeControlPublisher{}
+		soloSigner := livekit.NewTokenSigner("key", "secret-12345678901234567890123456", 15*time.Minute)
+		soloSvc := service.NewMeetingService(
+			repository.NewMemoryRepository(),
+			soloSigner,
+			"wss://livekit.kizuna.local",
+			service.WithRoomManager(rm),
+			service.WithControlPublisher(pub),
+			service.WithRealtimeSecret([]byte("test-realtime-secret-32-bytes-long")),
+		)
+
+		soloMeeting, err := soloSvc.CreateMeeting(ctx, hostUser.UserID, "Solo Room", "")
+		if err != nil {
+			t.Fatalf("create meeting: %v", err)
+		}
+		if _, err := soloSvc.JoinMeeting(ctx, soloMeeting.RoomName, hostUser); err != nil {
+			t.Fatalf("host join: %v", err)
+		}
+		if _, err := soloSvc.JoinMeeting(ctx, soloMeeting.RoomName, attendeeUser); err != nil {
+			t.Fatalf("attendee join: %v", err)
+		}
+
+		// Host leaves while attendee remains -> stays active
+		ended, err := soloSvc.LeaveMeeting(ctx, soloMeeting.RoomName, hostUser.UserID)
+		if err != nil || ended {
+			t.Fatalf("expected ended=false while attendee remains, got ended=%v err=%v", ended, err)
+		}
+
+		// Last participant (attendee) leaves -> ends meeting immediately and tears down LiveKit room
+		ended, err = soloSvc.LeaveMeeting(ctx, soloMeeting.RoomName, attendeeUser.UserID)
+		if err != nil || !ended {
+			t.Fatalf("expected ended=true when last participant leaves, got ended=%v err=%v", ended, err)
+		}
+
+		got, err := soloSvc.GetMeeting(ctx, soloMeeting.RoomName, hostUser.UserID)
+		if err != nil {
+			t.Fatalf("get meeting: %v", err)
+		}
+		if got.Status != domain.StatusEnded || got.EndedAt == nil {
+			t.Fatalf("expected ended status with ended_at, got status=%s ended_at=%v", got.Status, got.EndedAt)
+		}
+		if len(rm.deletedRooms) != 1 || rm.deletedRooms[0] != soloMeeting.RoomName {
+			t.Fatalf("expected best-effort DeleteRoom(%q), got %v", soloMeeting.RoomName, rm.deletedRooms)
+		}
+		if len(pub.published) != 1 || pub.published[0].Type != events.TypeMeetingEnded {
+			t.Fatalf("expected TypeMeetingEnded control event, got %+v", pub.published)
+		}
+	})
+
+	t.Run("Non-participant calling LeaveMeeting during empty grace period cannot end the meeting", func(t *testing.T) {
+		graceRepo := repository.NewMemoryRepository()
+		graceSigner := livekit.NewTokenSigner("key", "secret-12345678901234567890123456", 15*time.Minute)
+		graceSvc := service.NewMeetingService(
+			graceRepo,
+			graceSigner,
+			"wss://livekit.kizuna.local",
+			service.WithRealtimeSecret([]byte("test-realtime-secret-32-bytes-long")),
+		)
+		hostUUID := &domain.UserIdentity{UserID: "11111111-1111-4111-8111-111111111111", Name: "Host"}
+		m, err := graceSvc.CreateMeeting(ctx, hostUUID.UserID, "Grace Room", "")
+		if err != nil {
+			t.Fatalf("create meeting: %v", err)
+		}
+		if _, err := graceSvc.JoinMeeting(ctx, m.RoomName, hostUUID); err != nil {
+			t.Fatalf("host join: %v", err)
+		}
+		// Simulate accidental drop (webhook marks room empty_since without ending it)
+		if err := graceSvc.HandleLiveKitWebhook(ctx, &livekit.WebhookEvent{
+			ID:          "EV_drop",
+			Event:       "participant_connection_aborted",
+			CreatedAt:   livekit.FlexInt64(time.Now().Unix()),
+			Room:        &livekit.WebhookRoom{Name: m.RoomName, NumParticipants: 0},
+			Participant: &livekit.WebhookParticipant{Identity: hostUUID.UserID},
+		}); err != nil {
+			t.Fatalf("webhook: %v", err)
+		}
+		// Unrelated user calls LeaveMeeting -> must NOT end the active meeting
+		ended, err := graceSvc.LeaveMeeting(ctx, m.RoomName, "99999999-9999-4999-8999-999999999999")
+		if err != nil || ended {
+			t.Fatalf("expected ended=false for non-participant, got ended=%v err=%v", ended, err)
+		}
+		got, _ := graceSvc.GetMeeting(ctx, m.RoomName, hostUUID.UserID)
+		if got.Status != domain.StatusActive {
+			t.Fatalf("expected meeting to remain active during grace period, got %s", got.Status)
 		}
 	})
 

@@ -331,6 +331,49 @@ function DevicePopover({ open, title, devices, activeDeviceId, onSelect, onClose
   );
 }
 
+function LeaveConfirmPopover({ open, isLastParticipant = false, onCancel, onConfirm }) {
+  const stayBtnRef = useRef(null);
+  const { isMounted, panelRef } = usePresence(open, { preset: 'popoverUp' });
+
+  useEffect(() => {
+    if (open && isMounted) {
+      stayBtnRef.current?.focus();
+    }
+  }, [open, isMounted]);
+
+  if (!isMounted) return null;
+
+  return (
+    <div
+      ref={panelRef}
+      role="dialog"
+      aria-label="Confirm leaving meeting"
+      className="absolute right-0 bottom-full z-30 mb-2 w-56 origin-bottom-right border border-[var(--rule-strong)] bg-[var(--bg)] p-3 shadow-lg"
+    >
+      <p className="text-xs font-medium text-[var(--ink)]">
+        {isLastParticipant ? 'Leave and end this meeting?' : 'Leave this meeting?'}
+      </p>
+      <div className="mt-2.5 flex items-center justify-end gap-1.5">
+        <button
+          ref={stayBtnRef}
+          type="button"
+          onClick={onCancel}
+          className="h-8 cursor-pointer border border-[var(--rule)] px-2.5 text-xs font-medium text-[var(--ink2)] transition-colors hover:border-[var(--rule-strong)] hover:text-[var(--ink)]"
+        >
+          Stay
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="btn-hanko h-8 cursor-pointer bg-[var(--red)] px-3 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]"
+        >
+          {isLastParticipant ? 'Leave & end' : 'Leave'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function useElapsedClock(startedAt) {
   const [elapsed, setElapsed] = useState('00:00');
 
@@ -389,7 +432,7 @@ export function MeetingControls({
   const camSelect = useMediaDeviceSelect({ kind: 'videoinput' });
   const speakerSelect = useMediaDeviceSelect({ kind: 'audiooutput' });
 
-  const [openMenu, setOpenMenu] = useState(null); // 'mic' | 'cam' | 'speaker' | 'layout' | null
+  const [openMenu, setOpenMenu] = useState(null); // 'mic' | 'cam' | 'speaker' | 'layout' | 'leave-mobile' | 'leave-desktop' | null
   const [showMoreSheet, setShowMoreSheet] = useState(false);
   const [deviceError, setDeviceError] = useState('');
   const [pendingToggle, setPendingToggle] = useState(null); // 'mic' | 'cam' | 'screen' | null
@@ -719,15 +762,30 @@ export function MeetingControls({
             <MoreHorizontal className="h-5 w-5" />
           </button>
 
-          <button
-            type="button"
-            onClick={onLeave}
-            className="btn-hanko flex h-12 cursor-pointer items-center justify-center gap-1.5 bg-[var(--red)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]"
-            aria-label="Leave meeting"
-          >
-            <LogOut className="h-4 w-4" />
-            <span>Leave</span>
-          </button>
+          <div className="relative flex items-center">
+            <button
+              type="button"
+              onClick={() =>
+                setOpenMenu((m) => (m === 'leave-mobile' ? null : 'leave-mobile'))
+              }
+              className="btn-hanko flex h-12 cursor-pointer items-center justify-center gap-1.5 bg-[var(--red)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--red-hover)] active:bg-[var(--red-active)]"
+              aria-label="Leave meeting"
+              aria-expanded={openMenu === 'leave-mobile'}
+              aria-haspopup="dialog"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Leave</span>
+            </button>
+            <LeaveConfirmPopover
+              open={openMenu === 'leave-mobile'}
+              isLastParticipant={participants.length <= 1}
+              onCancel={() => setOpenMenu(null)}
+              onConfirm={() => {
+                setOpenMenu(null);
+                onLeave();
+              }}
+            />
+          </div>
         </div>
 
         {/* DESKTOP (md+): Full dock */}
@@ -1049,15 +1107,34 @@ export function MeetingControls({
             <span aria-hidden="true" className="mx-1 h-5 w-px bg-[var(--rule)]" />
 
             {/* Leave meeting */}
-            <button
-              type="button"
-              onClick={onLeave}
-              className="flex h-10 cursor-pointer items-center gap-1.5 bg-[var(--s1)] px-3.5 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--s2)]"
-              title="Leave meeting"
-            >
-              <LogOut className="h-4 w-4 text-[var(--ink2)]" />
-              <span>Leave</span>
-            </button>
+            <div className="relative flex items-center">
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenMenu((m) => (m === 'leave-desktop' ? null : 'leave-desktop'))
+                }
+                className={`flex h-10 cursor-pointer items-center gap-1.5 px-3.5 text-xs font-medium text-[var(--ink)] transition-colors ${
+                  openMenu === 'leave-desktop'
+                    ? 'bg-[var(--s2)]'
+                    : 'bg-[var(--s1)] hover:bg-[var(--s2)]'
+                }`}
+                title="Leave meeting"
+                aria-expanded={openMenu === 'leave-desktop'}
+                aria-haspopup="dialog"
+              >
+                <LogOut className="h-4 w-4 text-[var(--ink2)]" />
+                <span>Leave</span>
+              </button>
+              <LeaveConfirmPopover
+                open={openMenu === 'leave-desktop'}
+                isLastParticipant={participants.length <= 1}
+                onCancel={() => setOpenMenu(null)}
+                onConfirm={() => {
+                  setOpenMenu(null);
+                  onLeave();
+                }}
+              />
+            </div>
 
             {/* Host only: End meeting for all — sole scarlet Hanko seal on the dock */}
             {isHost && (

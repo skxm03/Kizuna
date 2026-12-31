@@ -33,6 +33,7 @@ import { PastNotesDialog } from './past-notes-dialog';
 import { ArrowRight, Calendar, ChevronLeft, ChevronRight, Copy, FileText, Mail, MoreHorizontal, XCircle } from 'lucide-react';
 
 const PAST_PAGE_SIZE = 10;
+const CANCEL_HOLD_DURATION_S = 1.05;
 
 function MagneticRowHighlight({ highlightRef }) {
   return (
@@ -41,6 +42,137 @@ function MagneticRowHighlight({ highlightRef }) {
       aria-hidden="true"
       className="pointer-events-none absolute top-0 -right-3 -left-3 z-0 bg-[color-mix(in_srgb,var(--s1)_68%,transparent)] opacity-0 sm:-right-4 sm:-left-4"
     />
+  );
+}
+
+function HoldToCancelItem({ isCancelling, onConfirm }) {
+  const [isHolding, setIsHolding] = useState(false);
+  const fillRef = useRef(null);
+  const barRef = useRef(null);
+  const tweenRef = useRef(null);
+  const holdingRef = useRef(false);
+  const completedRef = useRef(false);
+
+  const startHold = useCallback(() => {
+    if (isCancelling || holdingRef.current || completedRef.current) return;
+    const targets = [fillRef.current, barRef.current].filter(Boolean);
+    if (targets.length === 0) return;
+
+    holdingRef.current = true;
+    setIsHolding(true);
+    tweenRef.current?.kill();
+
+    const current = Number(gsap.getProperty(targets[0], 'scaleX')) || 0;
+    const duration = Math.max(0.12, CANCEL_HOLD_DURATION_S * (1 - current));
+
+    tweenRef.current = gsap.to(targets, {
+      scaleX: 1,
+      duration,
+      ease: 'none',
+      onComplete: () => {
+        holdingRef.current = false;
+        completedRef.current = true;
+        tweenRef.current = null;
+        setIsHolding(false);
+        onConfirm();
+      },
+    });
+  }, [isCancelling, onConfirm]);
+
+  const cancelHold = useCallback(() => {
+    if (!holdingRef.current || completedRef.current) return;
+    holdingRef.current = false;
+    setIsHolding(false);
+    tweenRef.current?.kill();
+
+    const targets = [fillRef.current, barRef.current].filter(Boolean);
+    if (targets.length === 0) return;
+
+    tweenRef.current = gsap.to(targets, {
+      scaleX: 0,
+      duration: 0.22,
+      ease: EASE.ink,
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    const targets = [fillRef.current, barRef.current].filter(Boolean);
+    if (targets.length > 0) {
+      gsap.set(targets, { scaleX: 0, transformOrigin: 'left center' });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isCancelling && completedRef.current) {
+      completedRef.current = false;
+      const targets = [fillRef.current, barRef.current].filter(Boolean);
+      if (targets.length > 0) {
+        gsap.set(targets, { scaleX: 0 });
+      }
+    }
+  }, [isCancelling]);
+
+  useEffect(() => {
+    return () => {
+      tweenRef.current?.kill();
+      tweenRef.current = null;
+      holdingRef.current = false;
+    };
+  }, []);
+
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={isCancelling}
+      onPointerDown={(e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        startHold();
+      }}
+      onPointerUp={cancelHold}
+      onPointerLeave={cancelHold}
+      onPointerCancel={cancelHold}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+          e.preventDefault();
+          startHold();
+        }
+      }}
+      onKeyUp={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          cancelHold();
+        }
+      }}
+      onBlur={cancelHold}
+      onContextMenu={(e) => e.preventDefault()}
+      aria-label="Hold to cancel meeting"
+      className={`relative z-10 flex w-full cursor-pointer items-center gap-2.5 overflow-hidden px-3.5 py-2.5 text-left font-ui text-xs font-medium select-none touch-none transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+        isCancelling
+          ? 'bg-[var(--red)] text-white'
+          : 'text-[var(--red-text)]'
+      }`}
+    >
+      <span
+        ref={fillRef}
+        aria-hidden="true"
+        style={{ transform: 'scaleX(0)' }}
+        className="pointer-events-none absolute inset-0 origin-left bg-[color-mix(in_srgb,var(--red)_18%,transparent)]"
+      />
+      <span
+        ref={barRef}
+        aria-hidden="true"
+        style={{ transform: 'scaleX(0)' }}
+        className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] origin-left bg-[var(--red)]"
+      />
+      <XCircle className="relative z-10 h-3.5 w-3.5 shrink-0" />
+      <span className="relative z-10">
+        {isCancelling
+          ? 'Cancelling...'
+          : isHolding
+            ? 'Keep holding...'
+            : 'Hold to cancel'}
+      </span>
+    </button>
   );
 }
 
@@ -194,7 +326,6 @@ export function MeetingsPage() {
   const [notesMeeting, setNotesMeeting] = useState(null);
   const [showScheduleDialog, setShowScheduleDialog] = useState(false);
   const [openMenuId, setOpenMenuId] = useState(null);
-  const [confirmCancelId, setConfirmCancelId] = useState(null);
   const [cancellingId, setCancellingId] = useState(null);
 
   const activeAbortRef = useRef(null);
@@ -321,13 +452,11 @@ export function MeetingsPage() {
     const handlePointerDown = (e) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(e.target)) {
         setOpenMenuId(null);
-        setConfirmCancelId(null);
       }
     };
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         setOpenMenuId(null);
-        setConfirmCancelId(null);
       }
     };
     document.addEventListener('pointerdown', handlePointerDown);
@@ -489,7 +618,6 @@ export function MeetingsPage() {
     try {
       await apiClient.post(`/api/v1/meetings/${encodeURIComponent(meeting.id)}/end`);
       setOpenMenuId(null);
-      setConfirmCancelId(null);
       activeHover.hide();
 
       // Softly fade departing row, then capture sibling positions for smooth Flip gap-close
@@ -997,7 +1125,6 @@ export function MeetingsPage() {
                     const canCancel = m.isHost && m.status === 'scheduled';
                     const hasMenuActions = canInvite || Boolean(calendarUrl) || canCancel;
                     const isMenuOpen = openMenuId === m.id;
-                    const isConfirmingCancel = confirmCancelId === m.id;
                     const isCancelling = cancellingId === m.id;
 
                     return (
@@ -1078,7 +1205,6 @@ export function MeetingsPage() {
                                 aria-haspopup="menu"
                                 aria-expanded={isMenuOpen}
                                 onClick={() => {
-                                  setConfirmCancelId(null);
                                   setOpenMenuId((prev) => (prev === m.id ? null : m.id));
                                 }}
                                 className={`btn-hanko flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center border bg-transparent hover:border-[var(--rule-strong)] hover:bg-[var(--bg)] hover:text-[var(--ink)] sm:h-9 sm:w-9 ${
@@ -1098,7 +1224,6 @@ export function MeetingsPage() {
                                     role="menuitem"
                                     onClick={() => {
                                       setOpenMenuId(null);
-                                      setConfirmCancelId(null);
                                       setInviteMeeting(m);
                                     }}
                                     className="relative z-10 flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left font-ui text-xs font-medium text-[var(--ink)]"
@@ -1116,7 +1241,6 @@ export function MeetingsPage() {
                                     role="menuitem"
                                     onClick={() => {
                                       setOpenMenuId(null);
-                                      setConfirmCancelId(null);
                                     }}
                                     className="relative z-10 flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left font-ui text-xs font-medium text-[var(--ink)]"
                                   >
@@ -1130,32 +1254,10 @@ export function MeetingsPage() {
                                     {(canInvite || calendarUrl) && (
                                       <div className="relative z-10 my-1 border-t border-[var(--rule)]" />
                                     )}
-                                    <button
-                                      type="button"
-                                      role="menuitem"
-                                      disabled={isCancelling}
-                                      onClick={() => {
-                                        if (isConfirmingCancel) {
-                                          handleCancelScheduledMeeting(m);
-                                        } else {
-                                          setConfirmCancelId(m.id);
-                                        }
-                                      }}
-                                      className={`relative z-10 flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left font-ui text-xs font-medium transition-colors disabled:opacity-50 ${
-                                        isConfirmingCancel
-                                          ? 'bg-[var(--red)] text-white hover:bg-[var(--red-hover)]'
-                                          : 'text-[var(--red-text)]'
-                                      }`}
-                                    >
-                                      <XCircle className="h-3.5 w-3.5 shrink-0" />
-                                      <span>
-                                        {isCancelling
-                                          ? 'Cancelling...'
-                                          : isConfirmingCancel
-                                            ? 'Confirm cancel?'
-                                            : 'Cancel meeting'}
-                                      </span>
-                                    </button>
+                                    <HoldToCancelItem
+                                      isCancelling={isCancelling}
+                                      onConfirm={() => handleCancelScheduledMeeting(m)}
+                                    />
                                   </>
                                 )}
                               </RowActionPopover>

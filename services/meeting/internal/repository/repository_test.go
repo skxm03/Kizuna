@@ -89,9 +89,9 @@ func TestMemoryRepository(t *testing.T) {
 		}
 
 		leaveTime := time.Now().Add(10 * time.Minute)
-		err = repo.RecordParticipantLeave(ctx, "meeting-1", "user-1", leaveTime)
-		if err != nil {
-			t.Fatalf("failed to record participant leave: %v", err)
+		closed, err := repo.RecordParticipantLeave(ctx, "meeting-1", "user-1", leaveTime)
+		if err != nil || !closed {
+			t.Fatalf("failed to record participant leave: closed=%v err=%v", closed, err)
 		}
 	})
 

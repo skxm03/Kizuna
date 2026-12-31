@@ -392,11 +392,13 @@ function RoomPageContent({ roomId }) {
     };
   }, [lifecycleState, joinRequestState, handleEnterRoom]);
 
-  // 3. Participant leaves room (does NOT end meeting for others)
+  // 3. Participant leaves room (backend auto-ends the meeting if they were the last person in it)
   const handleLeaveRoom = async ({ skipServer = false } = {}) => {
+    let didEnd = false;
     if (!skipServer) {
       try {
-        await apiClient.post(`/api/v1/meetings/${encodedRoomId}/leave`);
+        const res = await apiClient.post(`/api/v1/meetings/${encodedRoomId}/leave`);
+        didEnd = res.data?.status === 'ended';
       } catch {
         // Ignore network errors on departure
       }
@@ -404,7 +406,7 @@ function RoomPageContent({ roomId }) {
     setErrorMessage('');
     prejoin.stopPreview();
     setJoinCredentials(null);
-    setLifecycleState('LEFT');
+    setLifecycleState(didEnd ? 'ENDED' : 'LEFT');
   };
 
   // 4. Host explicitly ends meeting for ALL participants

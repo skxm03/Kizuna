@@ -80,7 +80,7 @@ type Service interface {
 	GetMeeting(ctx context.Context, idOrRoomName, viewerUserID string) (*domain.Meeting, error)
 	JoinMeeting(ctx context.Context, idOrRoomName string, identity *domain.UserIdentity) (*JoinResponse, error)
 	EndMeeting(ctx context.Context, idOrRoomName, userID string) error
-	LeaveMeeting(ctx context.Context, idOrRoomName, userID string) error
+	LeaveMeeting(ctx context.Context, idOrRoomName, userID string) (bool, error)
 	ListUserMeetings(ctx context.Context, userID string, filter domain.ListMeetingsFilter) (*domain.ListMeetingsPage, error)
 	MuteParticipant(ctx context.Context, idOrRoomName, actorID, targetUserID string) error
 	RemoveParticipant(ctx context.Context, idOrRoomName, actorID, targetUserID string) error
@@ -562,7 +562,7 @@ func (s *MeetingService) RemoveParticipant(ctx context.Context, idOrRoomName, ac
 	if err := s.repo.RecordParticipantRemoval(ctx, meeting.ID, targetUserID, actorID, now); err != nil {
 		return fmt.Errorf("failed to record participant removal: %w", err)
 	}
-	_ = s.repo.RecordParticipantLeave(ctx, meeting.ID, targetUserID, now)
+	_, _ = s.repo.RecordParticipantLeave(ctx, meeting.ID, targetUserID, now)
 
 	s.publishControlBestEffort(ctx, &events.ControlEvent{
 		Type:     events.TypeParticipantRemoved,
@@ -943,23 +943,52 @@ func (s *MeetingService) publishControlBestEffort(ctx context.Context, evt *even
 	}
 }
 
-func (s *MeetingService) LeaveMeeting(ctx context.Context, idOrRoomName, userID string) error {
+func (s *MeetingService) LeaveMeeting(ctx context.Context, idOrRoomName, userID string) (bool, error) {
 	if idOrRoomName == "" || userID == "" {
-		return domain.ErrInvalidInput
+		return false, domain.ErrInvalidInput
 	}
 
 	meeting, err := s.repo.GetMeetingByIDOrRoomName(ctx, idOrRoomName)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if meeting.Status == domain.StatusEnded {
+		return true, nil
 	}
 
 	now := time.Now()
-	if err := s.repo.RecordParticipantLeave(ctx, meeting.ID, userID, now); err != nil {
-		return err
+	closed, err := s.repo.RecordParticipantLeave(ctx, meeting.ID, userID, now)
+	if err != nil {
+		return false, err
 	}
-	// Starts the empty-room grace period when the last open participant leaves explicitly
-	// (ensures graceful cleanup even in local dev when LiveKit webhooks are not configured).
-	return s.repo.MarkMeetingEmptyIfNoActiveParticipants(ctx, meeting.ID, now)
+	// Only an actual departing participant may close out the room (prevents non-participants
+	// from force-ending an active room that is in its 5-minute reconnect grace period).
+	if !closed {
+		return false, nil
+	}
+
+	// If the last active participant explicitly leaves, end the meeting immediately.
+	ended, err := s.repo.EndActiveMeetingIfNoActiveParticipants(ctx, meeting.ID, now)
+	if err != nil {
+		return false, err
+	}
+	if ended {
+		s.publishControlBestEffort(ctx, &events.ControlEvent{
+			Type:    events.TypeMeetingEnded,
+			Room:    meeting.RoomName,
+			ActorID: userID,
+		})
+		if s.roomManager != nil {
+			if err := s.roomManager.DeleteRoom(ctx, meeting.RoomName); err != nil {
+				slog.Warn("best-effort LiveKit DeleteRoom failed on last-participant leave",
+					slog.String("meeting_id", meeting.ID),
+					slog.String("room_name", meeting.RoomName),
+					slog.String("error", err.Error()),
+				)
+			}
+		}
+	}
+	return ended, nil
 }
 
 func isHandledWebhookEvent(eventType string) bool {
@@ -1013,7 +1042,7 @@ func (s *MeetingService) HandleLiveKitWebhook(ctx context.Context, evt *livekit.
 			case "participant_left", "participant_connection_aborted":
 				// Guard UUID format so non-UUID system/egress identities never cause PG 22P02 poison pills.
 				if evt.Participant != nil && domain.IsValidUUID(evt.Participant.Identity) {
-					if err := s.repo.RecordParticipantLeave(ctx, meeting.ID, evt.Participant.Identity, eventTime); err != nil {
+					if _, err := s.repo.RecordParticipantLeave(ctx, meeting.ID, evt.Participant.Identity, eventTime); err != nil {
 						return err
 					}
 				}

@@ -201,16 +201,21 @@ func (h *MeetingHandler) LeaveMeeting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	status := "left"
 	userID := middleware.UserIDFromContext(r.Context())
 	if userID != "" {
-		if err := h.service.LeaveMeeting(r.Context(), id, userID); err != nil && !errors.Is(err, domain.ErrMeetingNotFound) {
+		ended, err := h.service.LeaveMeeting(r.Context(), id, userID)
+		if err != nil && !errors.Is(err, domain.ErrMeetingNotFound) {
 			h.handleError(w, err)
 			return
+		}
+		if ended {
+			status = "ended"
 		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
-		"status": "left",
+		"status": status,
 	})
 }
 

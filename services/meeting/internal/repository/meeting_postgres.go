@@ -268,7 +268,7 @@ func (r *PostgresRepository) HasParticipantJoined(ctx context.Context, meetingID
 	return exists, nil
 }
 
-func (r *PostgresRepository) RecordParticipantLeave(ctx context.Context, meetingID, userID string, leftAt time.Time) error {
+func (r *PostgresRepository) RecordParticipantLeave(ctx context.Context, meetingID, userID string, leftAt time.Time) (bool, error) {
 	// Close only the earliest open session within 1s tolerance (handles LiveKit Unix-second truncation
 	// without allowing a delayed webhook to close a newer rapid-rejoin row).
 	query := `
@@ -281,11 +281,11 @@ func (r *PostgresRepository) RecordParticipantLeave(ctx context.Context, meeting
 			LIMIT 1
 		)
 	`
-	_, err := r.pool.Exec(ctx, query, meetingID, userID, leftAt, leftAt.Add(1*time.Second))
+	res, err := r.pool.Exec(ctx, query, meetingID, userID, leftAt, leftAt.Add(1*time.Second))
 	if err != nil {
-		return fmt.Errorf("failed to record participant leave: %w", err)
+		return false, fmt.Errorf("failed to record participant leave: %w", err)
 	}
-	return nil
+	return res.RowsAffected() > 0, nil
 }
 
 func (r *PostgresRepository) CloseAllOpenParticipants(ctx context.Context, meetingID string, leftAt time.Time) error {
@@ -464,6 +464,26 @@ func (r *PostgresRepository) MarkMeetingEmptyIfNoActiveParticipants(ctx context.
 		return fmt.Errorf("failed to mark empty meeting: %w", err)
 	}
 	return nil
+}
+
+func (r *PostgresRepository) EndActiveMeetingIfNoActiveParticipants(ctx context.Context, meetingID string, endedAt time.Time) (bool, error) {
+	query := `
+		UPDATE meetings
+		SET status = 'ended',
+		    ended_at = COALESCE(ended_at, $2),
+		    empty_since = NULL,
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'active'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM participants WHERE meeting_id = $1 AND left_at IS NULL
+		  )
+	`
+	res, err := r.pool.Exec(ctx, query, meetingID, endedAt)
+	if err != nil {
+		return false, fmt.Errorf("failed to end empty meeting on leave: %w", err)
+	}
+	return res.RowsAffected() > 0, nil
 }
 
 func (r *PostgresRepository) FindExpiredEmptyMeetings(ctx context.Context, cutoff time.Time, limit int) ([]*domain.Meeting, error) {
